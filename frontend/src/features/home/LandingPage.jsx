@@ -20,7 +20,7 @@ import SyncAltRounded from '@mui/icons-material/SyncAltRounded';
 import PlaceSearch from '../../shared/components/map/PlaceSearch';
 import HeroVisual from './hero/HeroVisual';
 import { useRentalOptions } from '../../shared/api/useAppConfig';
-import { money, toLocalInput } from '../../shared/utils/format';
+import { money, toHourInput } from '../../shared/utils/format';
 import { useAuth } from '../../app/providers/AuthProvider';
 
 const reveal = {
@@ -64,11 +64,7 @@ function QuickBook() {
   const navigate = useNavigate();
   const [type, setType] = useState('hourly');
   const [pickup, setPickup] = useState(null);
-  const [start, setStart] = useState(() => {
-    const date = new Date(Date.now() + 3 * 3600e3);
-    date.setMinutes(0, 0, 0);
-    return toLocalInput(date);
-  });
+  const [start, setStart] = useState(() => toHourInput(Date.now() + 3 * 3600e3));
   const go = () => navigate(`/rentals?type=${type}`, { state: { trip: { pickup, start } } });
   return (
     <Card sx={{ p: { xs: 2, sm: 3 }, borderRadius: 6, maxWidth: 520, boxShadow: theme => `0 30px 80px -40px ${alpha(theme.palette.primary.main, 0.45)}` }}>

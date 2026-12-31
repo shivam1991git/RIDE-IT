@@ -165,6 +165,11 @@ const bookingSchema = new mongoose.Schema({
         refundPercent: Number,
         charge: Number,
     },
+    // Set when a customer moves a trip inside the paid cancellation window: the
+    // refund share they were entitled to then, so moving never makes it better.
+    rescheduleRefundCap: { type: Number, min: 0, max: 100 },
+    // Trip Guard alerts already sent to operations, so each problem is told once.
+    guardAlerts: { type: [String], default: undefined, select: false },
     ratingByCustomer: ratingSchema,
     ratingByDriver: ratingSchema,
 

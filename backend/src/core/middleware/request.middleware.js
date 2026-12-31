@@ -54,6 +54,10 @@ function errorHandler(err, req, res, next) { // eslint-disable-line no-unused-va
         const field = Object.keys(err.keyPattern || {})[0] || 'value';
         return res.status(409).json({ error: { code: 'duplicate', message: `That ${field} is already in use` } });
     }
+    // Errors Express raises itself for a bad request, e.g. a broken %-code in the URL.
+    if (err?.status >= 400 && err.status < 500) {
+        return res.status(err.status).json({ error: { code: 'bad_request', message: 'The request could not be understood' } });
+    }
 
     console.error(`[${req.method} ${req.originalUrl}]`, err);
     return res.status(500).json({ error: { code: 'server_error', message: 'Something went wrong on our side. Please try again.' } });

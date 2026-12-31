@@ -49,6 +49,7 @@ backend/
 │       │   ├── rental.routes.js               customer: options, search, request, cancel terms, reschedule
 │       │   ├── rental.service.js              trip planning, pricing, slots, compliance, cancellation, payments
 │       │   ├── rental-operations.service.js   approve, reject, assign driver, change car, payments, complete
+│       │   ├── trip-guard.service.js          finds open trips at risk, alerts operations
 │       │   └── rental-rate.model.js           rate card per car class + package definitions
 │       ├── bookings/         shared by rentals and rides
 │       │   ├── booking.model.js               the booking document (all statuses)
@@ -67,10 +68,10 @@ backend/
 │       ├── notifications/    in-app notifications, Socket.IO, email
 │       ├── support/          SupportTicket and Feedback models
 │       ├── audit/            AuditLog model + recordAudit
-│       └── chat/             help assistant
+│       └── chat/             help assistant: knowledge base + rental-assistant.service.js (live quotes, own trips)
 ├── scripts/                  seed, backup/restore, create-admin, migrate-and-index, local-db, build-atlas-data
 └── tests/
-    ├── api/                  Jest + Supertest suites (rentals.test.js covers Phase 1)
+    ├── api/                  Jest + Supertest suites (rentals, edge-cases, trip-guard and assistant cover Phase 1)
     └── setup/                test environment and helpers
 ```
 
@@ -81,7 +82,9 @@ backend/
 | Prices, packages, GST, extra km | `modules/rentals/rental.service.js` → `priceTrip`, `calculateFinalBill` |
 | Cancellation refund rules | `rental.service.js` → `getCancellationTerms` (numbers in Settings) |
 | What blocks a car or driver | `rental.service.js` → `getCarComplianceIssue`, `getDriverComplianceIssue` |
+| Nearest free times when rescheduling | `rental.service.js` → `findNearestStarts` |
 | Double-booking protection | `rental.service.js` → `reserveSlot`, `releaseSlot`, `moveSlot` |
+| What counts as a trip at risk | `modules/rentals/trip-guard.service.js` → `inspectTrip` |
 | Allowed status changes | `modules/bookings/booking-lifecycle.service.js` → `TRANSITIONS` |
 | Approving / assigning | `modules/rentals/rental-operations.service.js` |
 | Who can see which booking fields | `modules/bookings/booking-viewer.service.js` |
@@ -125,5 +128,6 @@ frontend/src/
 | Invoice | `features/rentals/ReceiptPage.jsx` |
 | Chauffeur dashboard / trip | `features/driver/DriverDashboardPage.jsx`, `ChauffeurJobDetails.jsx` |
 | Admin bookings desk | `features/admin/pages/BookingsPage.jsx` |
+| Trips at risk (admin overview) | `features/admin/components/TripGuard.jsx` |
 | Admin menu and access by role | `features/admin/AdminLayout.jsx` |
 | Every URL | `app/App.jsx` |

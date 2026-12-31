@@ -50,4 +50,10 @@ function emitToRoom(room, event, payload) {
     if (io) io.to(room).emit(event, payload);
 }
 
-module.exports = { attachRealtime, emitTo, emitToRoom, driverPoolRoom };
+// Sockets are only checked when they connect, so a suspended or signed-out
+// account must be cut off here or it would keep receiving live updates.
+function disconnectAccount(role, id) {
+    if (io && id) io.in(roomFor(role, id.toString())).disconnectSockets(true);
+}
+
+module.exports = { attachRealtime, emitTo, emitToRoom, driverPoolRoom, disconnectAccount };

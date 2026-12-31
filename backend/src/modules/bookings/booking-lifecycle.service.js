@@ -83,7 +83,7 @@ async function transitionBooking(bookingId, action, auth, options = {}) {
     if (!rule) throw new HttpError(400, `Cannot ${action} a ${booking.type}`, 'invalid_action');
     if (!rule.actors.includes(auth.role)) throw forbidden(`Only ${rule.actors.join(' or ')} can ${action} this booking`);
     if (!rule.from.includes(booking.status)) {
-        throw conflict(`Booking is ${booking.status.replace('_', ' ')} and cannot be ${action}ed now`, 'invalid_state');
+        throw conflict(`You cannot ${action} this booking: it is ${booking.status.replace('_', ' ')}`, 'invalid_state');
     }
 
     const filter = { _id: booking._id, status: booking.status, ...ownershipFilter(booking, auth, action), ...(options.filter || {}) };

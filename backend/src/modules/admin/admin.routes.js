@@ -13,12 +13,14 @@ const { Payment } = require('../payments/payment.model');
 const { Promo } = require('../rides/promo.model');
 const promos = require('../rides/promo.service');
 const rentals = require('../rentals/rental.service');
+const { listTripRisks } = require('../rentals/trip-guard.service');
 const ops = require('../rentals/rental-operations.service');
 const { requireAuth, allowAdmin } = require('../../core/middleware/auth.middleware');
 const { validate, idParams } = require('../../core/middleware/request.middleware');
 const { transitionBooking } = require('../bookings/booking-lifecycle.service');
 const { hashPassword } = require('../auth/auth.service');
 const { sendNotification } = require('../notifications/notification.service');
+const { disconnectAccount } = require('../notifications/realtime.service');
 const { recordAudit } = require('../audit/audit.service');
 const { getBookingForViewer } = require('../bookings/booking-viewer.service');
 const { reschedule } = require('../rentals/rental.routes');
@@ -63,17 +65,11 @@ const optionalDate = label => z.union([v.isoDate(label), z.string().regex(/^\d{4
 
 // ---------- Dashboard ----------
 
-function startOfIstDay(date = new Date()) {
-    const ist = new Date(date.getTime() + 5.5 * 3600e3);
-    ist.setUTCHours(0, 0, 0, 0);
-    return new Date(ist.getTime() - 5.5 * 3600e3);
-}
-
 router.get('/stats', asyncHandler(async (req, res) => {
     const Users = accountModel('customer');
     const Drivers = accountModel('driver');
     const now = new Date();
-    const today = startOfIstDay(now);
+    const today = rentals.startOfIstDay(now);
     const tomorrow = new Date(today.getTime() + 24 * 3600e3);
     const since = new Date(today.getTime() - 13 * 24 * 3600e3);
 
@@ -216,6 +212,7 @@ for (const [path, role] of Object.entries(peopleRoles)) {
             await assertAnotherSuperAdmin(account._id);
         }
 
+        const { tokenVersion } = account;
         const { password, policeVerification, ...fields } = data;
         Object.assign(account, fields);
         if (policeVerification) {
@@ -231,6 +228,7 @@ for (const [path, role] of Object.entries(peopleRoles)) {
             if (role === 'driver') account.isOnline = false;
         }
         await account.save();
+        if (account.tokenVersion !== tokenVersion) disconnectAccount(role, account._id);
 
         if (role === 'driver' && fields.status && ['approved', 'rejected'].includes(fields.status)) {
             await sendNotification({
@@ -257,6 +255,7 @@ for (const [path, role] of Object.entries(peopleRoles)) {
         }
         const deleted = await Model.findByIdAndDelete(req.params.id);
         if (!deleted) throw notFound(`${role} not found`);
+        disconnectAccount(role, deleted._id);
         await recordAudit(req, `${role}.delete`, role, deleted._id);
         res.json({ ok: true });
     }));
@@ -299,6 +298,9 @@ async function assertFleetOwnerExists(ownerId) {
     if (ownerId && !(await FleetOwner.exists({ _id: ownerId }))) throw badRequest('Fleet owner not found');
 }
 
+const hasOpenBookings = carId => Booking.exists({ car: carId, status: { $in: rentals.OPEN_STATUSES } });
+const carHasBookings = () => conflict('This car has upcoming bookings. Move them to another car first.', 'has_bookings');
+
 router.get('/cars', SUPPORT, asyncHandler(async (req, res) => {
     const now = new Date();
     const items = await Car.find().sort({ active: -1, category: 1, name: 1 }).populate('owner', 'name type').lean();
@@ -317,6 +319,8 @@ router.patch('/cars/:id', OPERATE, rememberSentKeys, validate({ params: idParams
     // The partial schema still applies defaults; only keep keys that were sent.
     const sent = Object.fromEntries(Object.entries(req.body).filter(([key, value]) => value !== undefined && req.sentKeys.has(key)));
     if (!Object.keys(sent).length) throw badRequest('Nothing to update');
+    // Same rule as retiring the car with the delete button.
+    if (sent.active === false && await hasOpenBookings(req.params.id)) throw carHasBookings();
     const car = await Car.findByIdAndUpdate(req.params.id, { $set: toCarUpdateFields(sent) }, { new: true, runValidators: true });
     if (!car) throw notFound('Car not found');
     await recordAudit(req, 'car.update', 'car', car._id, { fields: Object.keys(sent) });
@@ -326,8 +330,7 @@ router.patch('/cars/:id', OPERATE, rememberSentKeys, validate({ params: idParams
 router.delete('/cars/:id', OPERATE, validate({ params: idParams }), asyncHandler(async (req, res) => {
     // Cars with history are retired rather than deleted, so bookings keep their reference.
     if (await Booking.exists({ car: req.params.id })) {
-        const open = await Booking.exists({ car: req.params.id, status: { $in: rentals.OPEN_STATUSES } });
-        if (open) throw conflict('This car has upcoming bookings. Move them to another car first.', 'has_bookings');
+        if (await hasOpenBookings(req.params.id)) throw carHasBookings();
         await Car.updateOne({ _id: req.params.id }, { $set: { active: false } });
         await recordAudit(req, 'car.retire', 'car', req.params.id);
         return res.json({ ok: true, retired: true });
@@ -391,8 +394,13 @@ router.get('/compliance', SUPPORT, asyncHandler(async (req, res) => {
 
 // ---------- Bookings ----------
 
+// Trip Guard: open trips that will go wrong unless someone acts.
+router.get('/trip-guard', SUPPORT, asyncHandler(async (req, res) => {
+    res.json({ items: await listTripRisks() });
+}));
+
 function bookingViewFilter(view, now = new Date()) {
-    const today = startOfIstDay(now);
+    const today = rentals.startOfIstDay(now);
     switch (view) {
         case 'pending': return { type: 'rental', status: 'pending_approval' };
         case 'needs_driver': return { type: 'rental', status: 'confirmed', driver: null };
@@ -515,6 +523,8 @@ router.post('/bookings/:id/complete', OPERATE, validate({
         endOdometer: z.number().min(0).max(9999999).optional(),
         tolls: z.number().min(0).max(50000).default(0),
         parking: z.number().min(0).max(10000).default(0),
+        // When the trip really ended, if the driver forgot to close it.
+        endedAt: v.isoDate('End time').optional(),
     }),
 }), asyncHandler(async (req, res) => {
     const current = await Booking.findById(req.params.id).select('type rentalType').lean();
@@ -527,7 +537,7 @@ router.post('/bookings/:id/complete', OPERATE, validate({
             set: existing => (existing.payment?.method === 'cash' ? { 'payment.status': 'paid', 'payment.paidAt': new Date() } : {}),
         });
     }
-    await respond(req, res, booking, 'complete');
+    await respond(req, res, booking, 'complete', { endedAt: req.body.endedAt });
 }));
 
 // ---------- Pricing: rental rate cards, ride fares ----------
@@ -603,6 +613,7 @@ router.patch('/settings', SUPER, validate({
         bufferMinutes: z.number().int().min(0).max(360),
         minLeadHours: z.number().min(0).max(72),
         maxAdvanceDays: z.number().int().min(1).max(180),
+        rescheduleHours: z.number().min(0).max(168),
         cancellation: z.object({
             freeHours: z.number().min(0).max(168),
             partialHours: z.number().min(0).max(168),

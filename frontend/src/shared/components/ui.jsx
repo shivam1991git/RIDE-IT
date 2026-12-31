@@ -1,7 +1,7 @@
 // Small shared building blocks used across pages.
-import { Box, Card, Chip, Skeleton, Stack, Typography } from '@mui/material';
+import { Alert, Box, Card, Chip, Skeleton, Stack, Typography } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import { friendlyDateTime, PREFERENCES, STATUS } from '../utils/format';
+import { dateTime, friendlyDateTime, PREFERENCES, STATUS } from '../utils/format';
 
 export function StatusChip({ status, size = 'small' }) {
   const meta = STATUS[status] || { label: status, tone: 'default' };
@@ -138,5 +138,24 @@ export function RouteLine({ pickup, drop, stops = [], dense }) {
         </Stack>
       ))}
     </Stack>
+  );
+}
+
+// Why a new pickup time was refused, with the nearest free times to tap.
+export function TimeSuggestions({ error, onPick }) {
+  const times = error.details?.suggestions;
+  return (
+    <Alert severity="warning">
+      {error.message}
+      {times?.length > 0 && (
+        <>
+          <Typography variant="body2" sx={{ mt: 1, mb: 0.75, fontWeight: 600 }}>Nearest available times:</Typography>
+          <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 0.75 }}>
+            {times.map(time => <Chip key={time} clickable color="primary" label={dateTime(time)} onClick={() => onPick(time)} />)}
+          </Stack>
+        </>
+      )}
+      {times?.length === 0 && ' No other time is free either. Contact support for help.'}
+    </Alert>
   );
 }

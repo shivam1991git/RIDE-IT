@@ -8,6 +8,8 @@ const settingsSchema = new mongoose.Schema({
     bufferMinutes: { type: Number, min: 0, max: 360, default: 60 },
     minLeadHours: { type: Number, min: 0, max: 72, default: 2 },
     maxAdvanceDays: { type: Number, min: 1, max: 180, default: 30 },
+    // Customers can change the pickup time until this many hours before it.
+    rescheduleHours: { type: Number, min: 0, max: 168, default: 6 },
     cancellation: {
         // Cancelling at least this many hours before pickup is free.
         freeHours: { type: Number, min: 0, max: 168, default: 24 },

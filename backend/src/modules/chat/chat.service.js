@@ -1,5 +1,6 @@
 // RIDE-IT assistant. Answers come from three layers, in order:
 //   1. Verified data — the signed-in customer's own bookings, read from the DB.
+//      For chauffeur rentals, rental-assistant.service.js also works out live quotes.
 //   2. Rules — intent matching over a knowledge base built from live config.
 //   3. Optional LLM (any OpenAI-compatible endpoint) for questions the rules
 //      cannot match confidently. If it is missing or fails, rules still answer.
@@ -8,6 +9,7 @@ const { Booking } = require('../bookings/booking.model');
 const fare = require('../rides/fare.service');
 const geo = require('../geo/geo.service');
 const rentals = require('../rentals/rental.service');
+const rentalAssistant = require('./rental-assistant.service');
 
 const STATUS_TEXT = {
     scheduled: "scheduled for later (it goes live 15 minutes before pickup)",
@@ -27,29 +29,29 @@ const STATUS_TEXT = {
 const INTENTS = [
     { id: 'greeting', patterns: [/^(hi|hello|hey|namaste|yo|good (morning|evening|afternoon))\b/], weight: 2 },
     { id: 'thanks', patterns: [/\b(thanks|thank you|thx|great|awesome)\b/], weight: 1.5 },
-    { id: 'my_bookings', patterns: [/\bmy (ride|rides|booking|bookings|trip|trips|rental|rentals)\b/, /\b(where is|status of) my\b/, /\b(last|latest|current|upcoming|recent) (ride|booking|trip|rental)\b/, /\bmy driver\b/], weight: 3 },
+    { id: 'my_bookings', patterns: [/\bmy (ride|rides|booking|bookings|trip|trips|rental|rentals)\b/, /\b(where is|status of) my\b/, /\b(last|latest|current|upcoming|recent) (ride|booking|trip|rental)\b/, /\bmy driver\b/, /\b(meri|mera|mere) (booking|bookings|trip|trips|gaadi|gadi|driver)\b/], weight: 3 },
     { id: 'estimate', patterns: [/\bfrom\b.+\bto\b/, /\bhow much\b.+\bto\b/, /\b(fare|price|cost)\b.+\bto\b/], weight: 2.5 },
-    { id: 'book', patterns: [/\bhow (do|can|to) (i )?(book|get|order)\b/, /\bbook(ing)? (a )?(ride|cab|taxi|auto)\b/, /\bget a (ride|cab)\b/], weight: 2 },
+    { id: 'book', patterns: [/\bhow (do|can|to) (i )?(book|get|order)\b/, /\bbook(ing)? (a )?(ride|cab|taxi|auto|car)\b/, /\bget a (ride|cab)\b/, /\b(book|booking) (kaise|karna|karni|karo)\b/, /\bkaise book\b/], weight: 2 },
     { id: 'schedule', patterns: [/\b(schedul(e|ed|ing)|later|tomorrow|in advance|reserve|book ahead|advance booking)\b/], weight: 2.2 },
     { id: 'circuits', patterns: [/\b(stops?|multi.?stop|circuits?|darshan|tours?|temples?|sightseeing|itinerary)\b/], weight: 2 },
     { id: 'promo', patterns: [/\b(promo|coupons?|discounts?|offers?|promo ?code)\b/], weight: 2.2 },
     { id: 'cancel', patterns: [/\bcancel/, /\brefund/], weight: 2 },
     { id: 'status', patterns: [/\bstatus(es)?\b/, /\bwhat does .*(mean)\b/, /\b(requested|accepted|arrived|in progress|expired|pending driver)\b/], weight: 1.5 },
     { id: 'categories', patterns: [/\b(categor(y|ies)|vehicle types?|kinds? of (cars?|vehicles?|rides?)|types? of (cars?|vehicles?|rides?)|auto|mini|sedan|suv)\b/], weight: 1.5 },
-    { id: 'pricing', patterns: [/\b(fare|price|pricing|cost|charge|rate|per km|expensive|cheap)\b/], weight: 1.5 },
+    { id: 'pricing', patterns: [/\b(fares?|prices?|pricing|costs?|charges?|rates?|per km|expensive|cheap|kitna|kitne|kiraya|kharcha|daam)\b/], weight: 1.5 },
     { id: 'rentals', patterns: [/\b(rent|rental|hourly|self.?drive|chauffeur)\b/], weight: 2 },
     { id: 'payment', patterns: [/\b(pay|payment|card|cash|upi|stripe|paid)\b/], weight: 1.5 },
     { id: 'safety', patterns: [/\b(safe|safety|pin|otp|emergency|sos|secure)\b/], weight: 1.5 },
     { id: 'account', patterns: [/\b(account|sign ?up|register|login|log in|sign in|password|profile|email)\b/], weight: 1.2 },
     { id: 'driver', patterns: [/\b(become|join|work) (a |as )?(driver|partner)\b/, /\bdriver (sign ?up|registration|verification|earnings)\b/], weight: 2.5 },
     { id: 'area', patterns: [/\b(where|which (city|area|cities)|service area|available in|operate)\b/], weight: 1.2 },
-    { id: 'support', patterns: [/\b(support|help ?desk|complain|complaint|human|agent|contact|problem|issue|lost)\b/], weight: 1.8 },
+    { id: 'support', patterns: [/\b(support|help ?desk|complain|complaint|human|agent|contact|problem|issue|lost|madad|shikayat)\b/], weight: 1.8 },
 ];
 
 function detectIntent(text) {
     const normalized = text.toLowerCase().replace(/\s+/g, ' ').trim();
     // "How do I cancel my booking?" is a how-to question, not a data lookup.
-    const howTo = /\bhow (do|can|to|should|would)\b/.test(normalized);
+    const howTo = /\b(how (do|can|to|should|would)|kaise)\b/.test(normalized);
     let best = { id: 'unknown', score: 0 };
     for (const intent of INTENTS) {
         if (howTo && intent.id === 'my_bookings') continue;
@@ -175,7 +177,7 @@ async function rentalKnowledge() {
         categories: `Our car classes and prices (before GST):\n${classLines.join('\n')}`,
         pricing: `Prices are worked out on our servers and shown in full before you book:\n${classLines.join('\n')}\nGST is ${settings.gstPercent}%. Extra km and extra hours beyond your package are charged at the rates shown on your booking. ${settings.exclusions}`,
         estimate: 'Open "Book a car", enter your trip, and every car shows its exact price with a full breakdown before you book.',
-        schedule: `All bookings are made in advance: at least ${settings.minLeadHours} hours and up to ${settings.maxAdvanceDays} days ahead. You can change the pickup time from your booking while it is not yet under way, if the car and chauffeur are free.`,
+        schedule: `All bookings are made in advance: at least ${settings.minLeadHours} hours and up to ${settings.maxAdvanceDays} days ahead. You can change the pickup time from your booking until ${settings.rescheduleHours} hours before pickup, if the car and chauffeur are free. If they are not, we suggest the nearest free times. If you move a confirmed trip within ${policy.freeHours} h of pickup, the refund share of that moment stays with the booking.`,
         cancel: `Cancel from your booking page. Before we confirm, cancelling is free. After confirmation: more than ${policy.freeHours} h before pickup, full refund; ${policy.partialHours}-${policy.freeHours} h before, ${policy.partialRefundPercent}% refund; less than ${policy.partialHours} h before, no refund. You never pay a charge larger than what you have already paid. Refunds are sent to your UPI or bank account.`,
         status: 'Booking statuses: Waiting for confirmation → Confirmed (car and chauffeur assigned) → Chauffeur arrived → On trip (after you share your PIN) → Completed. A request can also be Not confirmed (with the reason) or Cancelled.',
         payment: `Pay by cash or UPI${settings.upiId ? ` (UPI ID ${settings.upiId}, add your booking reference)` : ''}. You can pay an advance or the full amount before the trip, or pay the driver at the end. Your booking always shows what you have paid and what is due.`,
@@ -188,7 +190,7 @@ async function rentalKnowledge() {
 }
 
 const SUGGESTIONS = ['How do I book a ride?', 'Fare from Assi Ghat to Sarnath', 'Where is my ride?', 'How do I cancel?', 'Talk to support'];
-const RENTAL_SUGGESTIONS = ['How do I book a car?', 'What are your prices?', 'Where is my booking?', 'What is the cancellation policy?', 'Talk to support'];
+const RENTAL_SUGGESTIONS = ['How do I book a car?', 'How much to Prayagraj?', 'What are your prices?', 'Where is my booking?', 'What is the cancellation policy?', 'Talk to support'];
 
 function systemPrompt(kb) {
     return [
@@ -235,6 +237,10 @@ async function reply({ messages, auth }) {
     const kb = config.ridesEnabled ? await knowledge() : { ...(await knowledge()), ...(await rentalKnowledge()) };
     const base = { intent: intent.id, suggestions: config.ridesEnabled ? SUGGESTIONS : RENTAL_SUGGESTIONS, cards: [], actions: [] };
 
+    if (!config.ridesEnabled) {
+        const live = await rentalAssistant.answer({ messages, auth });
+        if (live) return { ...base, ...live };
+    }
     if (intent.id === 'my_bookings') {
         return { ...base, source: 'verified', ...(await myBookingsAnswer(auth)) };
     }
@@ -254,7 +260,10 @@ async function reply({ messages, auth }) {
         return { ...base, source: 'rules', reply: kb[intent.id] };
     }
 
-    const modelReply = await askModel(messages.slice(-6), kb);
+    // Only what the user typed. Our own earlier replies can hold booking details
+    // (driver, phone, amounts), and those must never reach the AI provider.
+    const typed = messages.filter(message => message.role === 'user').slice(-4);
+    const modelReply = await askModel(typed, kb);
     if (modelReply) return { ...base, source: 'ai', reply: modelReply };
     return { ...base, source: 'rules', reply: kb[intent.id] || kb.unknown };
 }

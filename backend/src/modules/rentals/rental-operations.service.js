@@ -33,6 +33,15 @@ async function reserveDriver(driver, booking) {
     }
 }
 
+// Suggests one driver: free and willing, then the least busy around that day,
+// then the best rated. New drivers count as 4 stars so they also get trips.
+function markBestDriver(rows) {
+    const [best] = rows
+        .filter(row => row.available && !row.declined && !row.current)
+        .sort((a, b) => a.nearbyTrips - b.nearbyTrips || (b.rating.average ?? 4) - (a.rating.average ?? 4));
+    if (best) best.recommended = true;
+}
+
 /**
  * Lists cars and drivers for a booking with whether each one can take it, so
  * the admin only picks from options the server will accept.
@@ -44,10 +53,16 @@ async function listAssignmentCandidates(id) {
         Car.find({ active: true }).sort({ category: 1, name: 1 }).lean(),
         Driver.find({ status: 'approved' }).sort({ fullName: 1 }).lean(),
     ]);
-    const [busyCars, busyDrivers] = await Promise.all([
+    const [busyCars, busyDrivers, nearby] = await Promise.all([
         rentals.findBusyIds('car', cars.map(car => car._id), start, end, booking._id),
         rentals.findBusyIds('driver', drivers.map(driver => driver._id), start, end, booking._id),
+        // Trips each driver already has within a day of this one.
+        Booking.aggregate([
+            { $match: { _id: { $ne: booking._id }, driver: { $ne: null }, status: { $in: rentals.OPEN_STATUSES }, start: { $gte: new Date(start.getTime() - 24 * rentals.HOUR), $lte: new Date(end.getTime() + 24 * rentals.HOUR) } } },
+            { $group: { _id: '$driver', trips: { $sum: 1 } } },
+        ]),
     ]);
+    const nearbyTrips = Object.fromEntries(nearby.map(row => [row._id.toString(), row.trips]));
     const carRows = cars.map(car => {
         let issue = rentals.getCarComplianceIssue(car, end);
         if (!issue && car.capacity < (booking.passengers || 1)) issue = `Seats only ${car.capacity}`;
@@ -69,8 +84,10 @@ async function listAssignmentCandidates(id) {
             declined,
             available: !issue,
             issue,
+            nearbyTrips: nearbyTrips[driver._id.toString()] || 0,
         };
     });
+    markBestDriver(driverRows);
     return { cars: carRows, drivers: driverRows };
 }
 
@@ -93,7 +110,8 @@ async function approveBooking(id, auth, { driverId, carId }) {
     try {
         const now = new Date();
         const approved = await transitionBooking(id, 'approve', auth, {
-            filter: { car: booking.car },
+            // Same car and same time as the ones checked and locked above.
+            filter: { car: booking.car, start: booking.start },
             set: { driver: driver._id, 'assignment.assignedAt': now },
             note: `Car ${car.registrationNumber} and driver ${driver.fullName} assigned`,
         });
@@ -123,7 +141,7 @@ async function assignDriver(id, auth, driverId) {
     await reserveDriver(driver, booking);
     const previous = booking.driver;
     const updated = await Booking.findOneAndUpdate(
-        { _id: booking._id, status: 'confirmed', driver: previous || null },
+        { _id: booking._id, status: 'confirmed', driver: previous || null, start: booking.start },
         {
             $set: { driver: driver._id, 'assignment.assignedAt': new Date() },
             $unset: { 'assignment.acknowledgedAt': 1 },
@@ -158,7 +176,7 @@ async function changeCar(id, auth, carId) {
     if (!(await rentals.reserveSlot('car', car._id, booking._id, start, end))) throw conflict(`${car.name} is already booked during this time`, 'slot_taken');
 
     const updated = await Booking.findOneAndUpdate(
-        { _id: booking._id, status: booking.status, car: booking.car },
+        { _id: booking._id, status: booking.status, car: booking.car, start: booking.start },
         { $set: { car: car._id }, $push: { timeline: { status: booking.status, by: auth.role, note: `Car changed to ${car.name} ${car.registrationNumber}` } } },
         { new: true },
     );
@@ -179,9 +197,17 @@ async function changeCar(id, auth, carId) {
 async function recordPayment(id, auth, { kind, amount, method, reference, note }, recorderName) {
     const booking = await loadRental(id);
     if (!booking.rentalType) throw badRequest('Payments for this older booking are managed outside the console');
-    const net = (booking.payment?.paid || 0) - (booking.payment?.refunded || 0);
     if (kind === 'refund') {
-        if (amount > net) throw badRequest(`You can refund at most ₹${net}, the amount paid so far`);
+        // Check and claim the money in one step, so two refunds sent at the same
+        // moment cannot both pass. The totals are re-derived from records below.
+        const claimed = await Booking.updateOne(
+            { _id: booking._id, $expr: { $gte: [{ $subtract: [{ $ifNull: ['$payment.paid', 0] }, { $ifNull: ['$payment.refunded', 0] }] }, amount] } },
+            { $inc: { 'payment.refunded': amount } },
+        );
+        if (!claimed.modifiedCount) {
+            const { payment } = await loadRental(id);
+            throw badRequest(`You can refund at most ₹${(payment?.paid || 0) - (payment?.refunded || 0)}, the amount paid so far`);
+        }
     } else if (['cancelled', 'rejected'].includes(booking.status)) {
         throw badRequest('This booking is closed. Record a refund instead.');
     }
@@ -193,6 +219,10 @@ async function recordPayment(id, auth, { kind, amount, method, reference, note }
         reference,
         note,
         recordedBy: { id: auth.id, role: auth.role, name: recorderName },
+    }).catch(async error => {
+        // Give back a claimed refund: the totals follow the saved records.
+        await rentals.syncPaymentSummary(booking._id);
+        throw error;
     });
     const summary = await rentals.syncPaymentSummary(booking._id);
     const title = kind === 'refund' ? `${booking.reference}: refund of ₹${amount}` : `${booking.reference}: payment of ₹${amount} received`;
@@ -203,14 +233,17 @@ async function recordPayment(id, auth, { kind, amount, method, reference, note }
 
 /**
  * Completes a chauffeur trip: works out the final bill from the distance and
- * actual hours, then records any money collected at drop-off.
+ * actual hours, then records any money collected at drop-off. Admins closing a
+ * trip the driver forgot pass `endedAt`, so the customer is not billed for the gap.
  */
 async function completeRental(id, auth, body, recorderName) {
-    const now = new Date();
+    const endedAt = body.endedAt || new Date();
     let settlement;
     const booking = await transitionBooking(id, 'complete', auth, {
         guard: async current => {
             if (current.status !== 'in_progress') throw conflict('Start the trip before completing it', 'invalid_state');
+            if (endedAt > new Date()) throw badRequest('The end time cannot be in the future');
+            if (endedAt < (current.trip?.startedAt || current.start)) throw badRequest('The end time cannot be before the trip started');
             const startKm = current.trip?.startOdometer;
             let { actualKm } = body;
             if (actualKm === undefined) {
@@ -220,12 +253,12 @@ async function completeRental(id, auth, body, recorderName) {
                 actualKm = body.endOdometer - startKm;
             }
             if (actualKm > 5000) throw badRequest('That is more than 5000 km for one trip. Check the odometer reading.');
-            settlement = rentals.calculateFinalBill(current, { actualKm, tolls: body.tolls, parking: body.parking }, now);
+            settlement = rentals.calculateFinalBill(current, { actualKm, tolls: body.tolls, parking: body.parking }, endedAt);
         },
         set: current => ({
             settlement,
             finalAmount: current.totalAmount + settlement.total,
-            'trip.endedAt': now,
+            'trip.endedAt': endedAt,
             ...(body.endOdometer !== undefined ? { 'trip.endOdometer': body.endOdometer } : {}),
         }),
         note: current => `Final bill ₹${current.totalAmount + settlement.total}`,

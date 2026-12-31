@@ -12,6 +12,7 @@ import { CardSkeleton, StatCard, StatusChip } from '../../../shared/components/u
 import { get } from '../../../shared/api/apiClient';
 import { dateOnly, money, RENTAL_TYPES, STATUS } from '../../../shared/utils/format';
 import { AdminHeader } from '../components/adminShared';
+import TripGuard from '../components/TripGuard';
 
 // Work waiting for operations, most urgent first.
 function Attention({ attention, totals }) {
@@ -49,6 +50,7 @@ export default function OverviewPage() {
   return (
     <>
       <AdminHeader title="Overview" subtitle="Today’s operations at a glance." />
+      <TripGuard />
       <Attention attention={attention} totals={totals} />
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(3, 1fr)', xl: 'repeat(6, 1fr)' }, gap: 2, mb: 3 }}>
         <StatCard label="Pickups today" value={totals.todayPickups} hint={`${totalBookings} bookings in total`} icon={TodayRounded} />
@@ -58,7 +60,7 @@ export default function OverviewPage() {
         <StatCard label="Chauffeurs free now" value={totals.availableDrivers} hint={`${totals.busyDrivers} on trip · ${totals.drivers} approved`} icon={BadgeRounded} />
         <StatCard label="Money collected" value={money(totals.collected)} hint={`${money(completedRevenue)} billed on completed trips`} icon={CurrencyRupeeRounded} accent="secondary" />
       </Box>
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1.6fr 1fr' }, gap: 3 }}>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1.6fr) minmax(0, 1fr)' }, gap: 3 }}>
         <Stack spacing={3}>
           <Card sx={{ p: 2.5 }}>
             <Typography variant="h6">Bookings per day</Typography>

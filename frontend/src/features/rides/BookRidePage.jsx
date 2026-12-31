@@ -24,7 +24,7 @@ import PlaceSearch from '../../shared/components/map/PlaceSearch';
 import VehicleArt from '../../shared/components/vehicles/VehicleArt';
 import { FareBreakdown } from '../../shared/components/ui';
 import { get, post } from '../../shared/api/apiClient';
-import { friendlyDateTime, km, minutes, money, PREFERENCES, toLocalInput } from '../../shared/utils/format';
+import { friendlyDateTime, fromLocalInput, km, minutes, money, PREFERENCES, toLocalInput } from '../../shared/utils/format';
 import { useToast } from '../../app/providers/ToastProvider';
 
 const MAX_STOPS = 3;
@@ -227,7 +227,7 @@ export default function BookRidePage() {
   });
 
   const { min: scheduleMin, max: scheduleMax } = scheduleBounds();
-  const scheduledDate = when === 'later' && scheduleAt ? new Date(scheduleAt) : null;
+  const scheduledDate = when === 'later' && scheduleAt ? fromLocalInput(scheduleAt) : null;
   let scheduleError = null;
   if (when === 'later') {
     if (!scheduledDate || Number.isNaN(scheduledDate.getTime())) scheduleError = 'Choose a pickup date and time';
