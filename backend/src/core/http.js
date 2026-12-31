@@ -25,13 +25,16 @@ const badRequest = (message, details) => new HttpError(400, message, 'bad_reques
 const unauthorized = (message = 'Please sign in to continue') => new HttpError(401, message);
 const forbidden = (message = 'You do not have permission for this action') => new HttpError(403, message);
 const notFound = (message = 'Not found') => new HttpError(404, message);
-const conflict = (message, code = 'conflict') => new HttpError(409, message, code);
+const conflict = (message, code = 'conflict', details) => new HttpError(409, message, code, details);
 
 // Express 4 does not forward rejected promises to the error handler.
 const asyncHandler = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+const MAX_PAGE = 100000;
+
 function paginate(query) {
-    const page = Math.max(1, parseInt(query.page, 10) || 1);
+    // Capped, because MongoDB refuses to skip an absurdly large number of rows.
+    const page = Math.min(MAX_PAGE, Math.max(1, parseInt(query.page, 10) || 1));
     const limit = Math.min(50, Math.max(1, parseInt(query.limit, 10) || 20));
     return { page, limit, skip: (page - 1) * limit };
 }

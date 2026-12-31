@@ -17,11 +17,12 @@ import { useAuth } from '../../app/providers/AuthProvider';
 import { StatusChip } from '../../shared/components/ui';
 
 const STORAGE_KEY = 'rid-chat';
+const OWNER_KEY = 'rid-chat-owner';
 const WELCOME = {
   role: 'assistant',
-  content: 'Hi! I am the RIDE-IT assistant. Ask me about booking a car with a chauffeur, prices, payments or cancellations — or, if you are signed in, “where is my booking?”.',
+  content: 'Hi! I am the RIDE-IT assistant. Ask me the price of a trip (“sedan to Prayagraj”), about payments or cancellations, or, if you are signed in, about your own booking. Hinglish is fine too.',
   at: Date.now(),
-  suggestions: ['How do I book a car?', 'What are your prices?', 'Where is my booking?', 'What is the cancellation policy?'],
+  suggestions: ['How much to Prayagraj?', 'How do I book a car?', 'Where is my booking?', 'What is the cancellation policy?'],
 };
 
 function load() {
@@ -38,7 +39,7 @@ function BookingCard({ data }) {
     <Box component={RouterLink} to={`/trips/${data.id}`} sx={{ display: 'block', textDecoration: 'none', color: 'inherit', p: 1.25, mt: 1, borderRadius: 3, border: 1, borderColor: 'divider', bgcolor: 'background.paper', '&:hover': { borderColor: 'primary.main' } }}>
       <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
         <Typography variant="body2" noWrap sx={{ fontWeight: 600 }}>{data.title}</Typography>
-        <Typography variant="body2" sx={{ fontWeight: 700 }}>{money(data.amount)}</Typography>
+        <Typography variant="body2" noWrap sx={{ fontWeight: 700, flexShrink: 0 }}>{money(data.amount)}</Typography>
       </Stack>
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mt: 0.75 }}>
         <StatusChip status={data.status} />
@@ -69,6 +70,12 @@ function Message({ message, onSuggestion, onTicket }) {
             </Stack>
             {message.cards.map(card => <BookingCard key={card.data.id} data={card.data} />)}
           </Box>
+        )}
+        {message.source === 'verified' && !message.cards?.length && (
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', color: 'success.main', mt: 0.5 }}>
+            <VerifiedRounded sx={{ fontSize: 14 }} />
+            <Typography variant="caption" sx={{ fontWeight: 600 }}>Verified from your account</Typography>
+          </Stack>
         )}
         {message.actions?.map(action => (action.type === 'link' ? (
           <Button key={action.label} size="small" variant="outlined" component={RouterLink} to={action.to} sx={{ mt: 1, mr: 1 }}>{action.label}</Button>
@@ -104,7 +111,7 @@ function Typing() {
 }
 
 export default function ChatWidget() {
-  const { account } = useAuth();
+  const { account, loading } = useAuth();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState(load);
   const [input, setInput] = useState('');
@@ -117,6 +124,20 @@ export default function ChatWidget() {
     try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(messages.slice(-30))); } catch { /* storage unavailable */ }
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' });
   }, [messages, busy]);
+  // The chat can hold booking details, so it never outlives the account that
+  // asked: on a shared computer the next person starts with an empty chat.
+  useEffect(() => {
+    if (loading) return;
+    const current = account?._id || '';
+    try {
+      const owner = sessionStorage.getItem(OWNER_KEY);
+      if (owner && owner !== current) {
+        setMessages([{ ...WELCOME, at: Date.now() }]);
+        setTicketMode(false);
+      }
+      sessionStorage.setItem(OWNER_KEY, current);
+    } catch { /* storage unavailable */ }
+  }, [account?._id, loading]);
   useEffect(() => { if (open) setTimeout(() => inputRef.current?.focus(), 200); }, [open]);
 
   const send = async text => {

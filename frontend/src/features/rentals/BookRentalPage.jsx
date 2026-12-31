@@ -23,7 +23,7 @@ import CarImage from '../../shared/components/vehicles/CarImage';
 import { CardSkeleton, FareBreakdown, PageHeader } from '../../shared/components/ui';
 import { post } from '../../shared/api/apiClient';
 import { useRentalOptions } from '../../shared/api/useAppConfig';
-import { dateTime, km, minutes, money, toLocalInput, VEHICLE_CLASSES } from '../../shared/utils/format';
+import { dateTime, fromLocalInput, km, minutes, money, outsideIndia, toHourInput, toLocalInput, VEHICLE_CLASSES } from '../../shared/utils/format';
 import { useAuth } from '../../app/providers/AuthProvider';
 import { useToast } from '../../app/providers/ToastProvider';
 
@@ -37,10 +37,16 @@ const TYPES = [
 const STEPS = ['Trip details', 'Choose a car', 'Review & request'];
 const DRAFT_KEY = 'rideit.rental-draft';
 
-function defaultStart(leadHours = 2) {
-  const date = new Date(Date.now() + (leadHours + 1) * 3600e3);
-  date.setMinutes(0, 0, 0);
-  return toLocalInput(date);
+const defaultStart = (leadHours = 2) => toHourInput(Date.now() + (leadHours + 1) * 3600e3);
+
+// Trip details carried by a link, e.g. from the assistant:
+// /rentals?type=outstation_oneway&destination=prayagraj
+function tripFromParams(params) {
+  const trip = {};
+  if (params.get('destination')) trip.destinationKey = params.get('destination');
+  if (params.get('package')) trip.packageKey = params.get('package');
+  if (['to_airport', 'from_airport'].includes(params.get('direction'))) trip.airportDirection = params.get('direction');
+  return trip;
 }
 
 function emptyTrip(type) {
@@ -53,7 +59,7 @@ function emptyTrip(type) {
     destinationKey: '',
     airportDirection: 'to_airport',
     start,
-    returnAt: toLocalInput(new Date(new Date(start).getTime() + 2 * 24 * 3600e3)),
+    returnAt: toLocalInput(fromLocalInput(start).getTime() + 2 * 24 * 3600e3),
     passengers: 2,
   };
 }
@@ -78,7 +84,7 @@ function clearDraft() {
 
 // Builds the API body for the chosen trip type, leaving out fields it does not use.
 function requestBody(trip) {
-  const body = { rentalType: trip.rentalType, start: new Date(trip.start).toISOString(), passengers: Number(trip.passengers) };
+  const body = { rentalType: trip.rentalType, start: fromLocalInput(trip.start).toISOString(), passengers: Number(trip.passengers) };
   if (['hourly', 'full_day'].includes(trip.rentalType)) Object.assign(body, { packageKey: trip.packageKey, pickup: trip.pickup || undefined, drop: trip.drop || undefined });
   if (trip.rentalType === 'airport') {
     body.airportDirection = trip.airportDirection;
@@ -86,7 +92,7 @@ function requestBody(trip) {
     else body.drop = trip.drop || undefined;
   }
   if (trip.rentalType.startsWith('outstation')) Object.assign(body, { destinationKey: trip.destinationKey || undefined, pickup: trip.pickup || undefined });
-  if (trip.rentalType === 'outstation_round') body.returnAt = new Date(trip.returnAt).toISOString();
+  if (trip.rentalType === 'outstation_round') body.returnAt = fromLocalInput(trip.returnAt).toISOString();
   return body;
 }
 
@@ -96,8 +102,8 @@ function missing(trip) {
   if (trip.rentalType === 'airport' && trip.airportDirection === 'to_airport' && !trip.pickup) return 'Choose your pickup address';
   if (trip.rentalType === 'airport' && trip.airportDirection === 'from_airport' && !trip.drop) return 'Choose your drop address';
   if (trip.rentalType.startsWith('outstation') && !trip.destinationKey) return 'Choose a destination';
-  if (!trip.start || Number.isNaN(new Date(trip.start).getTime())) return 'Choose a pickup date and time';
-  if (trip.rentalType === 'outstation_round' && !(new Date(trip.returnAt) > new Date(trip.start))) return 'Return must be after pickup';
+  if (!trip.start || Number.isNaN(fromLocalInput(trip.start).getTime())) return 'Choose a pickup date and time';
+  if (trip.rentalType === 'outstation_round' && !(fromLocalInput(trip.returnAt) > fromLocalInput(trip.start))) return 'Return must be after pickup';
   return null;
 }
 
@@ -171,7 +177,7 @@ function TripForm({ trip, setTrip, options, onSearch, searching, error }) {
       )}
 
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: trip.rentalType === 'outstation_round' ? '1fr 1fr 120px' : '1fr 120px' }, gap: 2 }}>
-        <TextField type="datetime-local" label="Pickup date & time" value={trip.start} onChange={e => set({ start: e.target.value })} slotProps={{ inputLabel: { shrink: true }, htmlInput: { min: minStart, max: maxStart } }} helperText={`At least ${lead} h ahead`} />
+        <TextField type="datetime-local" label="Pickup date & time" value={trip.start} onChange={e => set({ start: e.target.value })} slotProps={{ inputLabel: { shrink: true }, htmlInput: { min: minStart, max: maxStart } }} helperText={`At least ${lead} h ahead${outsideIndia ? ', in Indian time (IST)' : ''}`} />
         {trip.rentalType === 'outstation_round' && (
           <TextField type="datetime-local" label="Return date & time" value={trip.returnAt} onChange={e => set({ returnAt: e.target.value })} slotProps={{ inputLabel: { shrink: true }, htmlInput: { min: trip.start } }} helperText="When you are back in Varanasi" />
         )}
@@ -261,7 +267,7 @@ function CarList({ result, onSelect, onBack }) {
   );
 }
 
-function Review({ result, choice, onBack, onBooked, initialInstructions = '' }) {
+function Review({ result, choice, onBack, onBooked, onPriceChanged, initialInstructions = '' }) {
   const { account } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
@@ -272,9 +278,12 @@ function Review({ result, choice, onBack, onBooked, initialInstructions = '' }) 
   const policy = options?.policy?.cancellation;
 
   const book = useMutation({
-    mutationFn: () => post('/rentals', { ...result.request, carId: choice.car._id, instructions: instructions || undefined, paymentMethod }),
+    mutationFn: () => post('/rentals', { ...result.request, carId: choice.car._id, instructions: instructions || undefined, paymentMethod, expectedTotal: choice.fare.total }),
     onSuccess: ({ booking }) => onBooked(booking),
-    onError: error => toast.error(error.message),
+    onError: error => {
+      toast.error(error.message);
+      if (error.code === 'price_changed') onPriceChanged();
+    },
   });
   const signIn = () => {
     try {
@@ -354,7 +363,7 @@ export default function BookRentalPage() {
   const initialType = TYPES.some(t => t.key === params.get('type')) ? params.get('type') : 'hourly';
   const [draft] = useState(readDraft);
   // A draft saved before sign-in wins; otherwise take what the home page passed along.
-  const [trip, setTrip] = useState(() => draft?.trip || { ...emptyTrip(initialType), ...(location.state?.trip?.pickup ? { pickup: location.state.trip.pickup } : {}), ...(location.state?.trip?.start ? { start: location.state.trip.start } : {}) });
+  const [trip, setTrip] = useState(() => draft?.trip || { ...emptyTrip(initialType), ...tripFromParams(params), ...(location.state?.trip?.pickup ? { pickup: location.state.trip.pickup } : {}), ...(location.state?.trip?.start ? { start: location.state.trip.start } : {}) });
   const [result, setResult] = useState(null);
   const [choice, setChoice] = useState(null);
   const [error, setError] = useState('');
@@ -362,13 +371,18 @@ export default function BookRentalPage() {
   // The URL carries the trip type, so links like /rentals?type=airport work even
   // while this page is already open (e.g. from the footer).
   const urlType = params.get('type');
+  const query = params.toString();
+  const appliedSearch = useRef(query);
   useEffect(() => {
-    if (TYPES.some(t => t.key === urlType) && urlType !== trip.rentalType) {
-      setTrip(current => ({ ...current, rentalType: urlType, packageKey: urlType === 'full_day' ? '8h80' : '4h40' }));
+    if (appliedSearch.current === query) return;
+    appliedSearch.current = query;
+    const linked = tripFromParams(params);
+    if (TYPES.some(t => t.key === urlType) && (urlType !== trip.rentalType || Object.keys(linked).length)) {
+      setTrip(current => ({ ...current, rentalType: urlType, packageKey: urlType === 'full_day' ? '8h80' : '4h40', ...linked }));
       setResult(null);
       setChoice(null);
     }
-  }, [urlType]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [query]); // eslint-disable-line react-hooks/exhaustive-deps
   const setTripAndUrl = next => {
     setTrip(next);
     if (next.rentalType !== urlType) setParams({ type: next.rentalType }, { replace: true });
@@ -384,6 +398,13 @@ export default function BookRentalPage() {
     },
     onError: err => setError(err.message),
   });
+
+  // The price moved while the customer was reviewing: load it again and stay on
+  // the same car, so they see the new total before deciding.
+  const reloadPrice = () => post('/rentals/search', result.request).then(data => {
+    setResult(current => ({ ...current, ...data }));
+    setChoice(data.cars.find(row => row.car._id === choice.car._id && row.available) || null);
+  }).catch(err => toast.error(err.message));
 
   // Coming back from sign-in: re-run the search and reopen the chosen car.
   const restored = useRef(false);
@@ -427,6 +448,7 @@ export default function BookRentalPage() {
           choice={choice}
           onBack={() => setChoice(null)}
           onBooked={booking => navigate(`/trips/${booking._id}`, { state: { justBooked: true } })}
+          onPriceChanged={reloadPrice}
           initialInstructions={draft?.instructions || ''}
         />
       )}

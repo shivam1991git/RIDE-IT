@@ -40,11 +40,20 @@ function assertDriverApproved(driver) {
 // rides, the fare before any promo (promos are funded by RIDE-IT, not the driver).
 const EARNING = { $ifNull: ['$finalAmount', { $add: ['$totalAmount', { $ifNull: ['$promo.discount', 0] }] }] };
 
+// When the trip ended. Not `updatedAt`: a later rating or payment changes that
+// and would move an old trip's earnings to today.
+const COMPLETED_AT = {
+    $ifNull: [
+        '$trip.endedAt',
+        { $max: { $map: { input: { $filter: { input: '$timeline', cond: { $eq: ['$$this.status', 'completed'] } } }, in: '$$this.at' } } },
+        '$updatedAt',
+    ],
+};
+
 router.get('/summary', asyncHandler(async (req, res) => {
     const driver = await loadCurrentDriver(req);
     const id = new mongoose.Types.ObjectId(req.auth.id);
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
+    const startOfDay = rentals.startOfIstDay();
     const weekAgo = new Date(Date.now() - 7 * 24 * 3600 * 1000);
 
     const [totals] = await Booking.aggregate([
@@ -54,17 +63,17 @@ router.get('/summary', asyncHandler(async (req, res) => {
                 _id: null,
                 trips: { $sum: 1 },
                 earnings: { $sum: EARNING },
-                todayEarnings: { $sum: { $cond: [{ $gte: ['$updatedAt', startOfDay] }, EARNING, 0] } },
-                todayTrips: { $sum: { $cond: [{ $gte: ['$updatedAt', startOfDay] }, 1, 0] } },
-                weekEarnings: { $sum: { $cond: [{ $gte: ['$updatedAt', weekAgo] }, EARNING, 0] } },
+                todayEarnings: { $sum: { $cond: [{ $gte: [COMPLETED_AT, startOfDay] }, EARNING, 0] } },
+                todayTrips: { $sum: { $cond: [{ $gte: [COMPLETED_AT, startOfDay] }, 1, 0] } },
+                weekEarnings: { $sum: { $cond: [{ $gte: [COMPLETED_AT, weekAgo] }, EARNING, 0] } },
                 // Chauffeur trips record the real distance driven; rides use the route estimate.
                 distanceKm: { $sum: { $ifNull: ['$settlement.actualKm', { $ifNull: ['$distanceKm', 0] }] } },
             },
         },
     ]);
     const daily = await Booking.aggregate([
-        { $match: { driver: id, status: 'completed', updatedAt: { $gte: weekAgo } } },
-        { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$updatedAt', timezone: 'Asia/Kolkata' } }, earnings: { $sum: EARNING }, trips: { $sum: 1 } } },
+        { $match: { driver: id, status: 'completed', $expr: { $gte: [COMPLETED_AT, weekAgo] } } },
+        { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: COMPLETED_AT, timezone: 'Asia/Kolkata' } }, earnings: { $sum: EARNING }, trips: { $sum: 1 } } },
         { $sort: { _id: 1 } },
     ]);
     const active = await Booking.findOne({ driver: id, activeDriver: true }).select('_id').lean();
@@ -218,7 +227,8 @@ const completionBody = z.object({
     tolls: z.number().min(0).max(50000).default(0),
     parking: z.number().min(0).max(10000).default(0),
     collected: z.object({
-        amount: z.number().min(0).max(500000),
+        // Same rule as the payment record, so a bad amount fails before the trip closes.
+        amount: z.number().int('Use whole rupees').min(0).max(500000),
         method: z.enum(['cash', 'upi']),
         reference: z.string().trim().max(60).optional(),
     }).optional(),
@@ -250,10 +260,12 @@ router.post('/bookings/:id/complete', validate({ params: idParams, body: complet
 router.get('/assignments', asyncHandler(async (req, res) => {
     const [upcoming, recent] = await Promise.all([
         Booking.find({ type: 'rental', driver: req.auth.id, status: { $in: ['confirmed', 'arrived', 'in_progress'] } })
+            .select('-assignment.declines')
             .sort({ start: 1 }).limit(30)
             .populate('car', 'name image registrationNumber category')
             .populate('user', 'fullName phoneNumber rating'),
         Booking.find({ type: 'rental', driver: req.auth.id, status: { $in: ['completed', 'cancelled'] } })
+            .select('-assignment.declines')
             .sort({ start: -1 }).limit(10)
             .populate('car', 'name registrationNumber'),
     ]);
@@ -292,8 +304,9 @@ router.post('/bookings/:id/decline', validate({
         {
             $unset: { driver: 1, 'assignment.assignedAt': 1, 'assignment.acknowledgedAt': 1 },
             $push: {
+                // The reason stays here, where only admins see it; customers get the timeline.
                 'assignment.declines': { driver: req.auth.id, reason: req.body.reason, at: new Date() },
-                timeline: { status: 'confirmed', by: 'driver', note: `Driver declined: ${req.body.reason}` },
+                timeline: { status: 'confirmed', by: 'driver', note: 'Driver declined' },
             },
         },
         { new: true },

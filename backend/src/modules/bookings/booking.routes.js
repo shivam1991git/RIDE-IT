@@ -4,7 +4,7 @@ const express = require('express');
 const { config } = require('../../config/env');
 const { Booking, TERMINAL_STATUSES } = require('./booking.model');
 const { SupportTicket } = require('../support/support-ticket.model');
-const { Driver, User } = require('../accounts/account.model');
+const { Admin, Driver, User } = require('../accounts/account.model');
 const { requireAuth } = require('../../core/middleware/auth.middleware');
 const { validate, limiter, idParams } = require('../../core/middleware/request.middleware');
 const rentals = require('../rentals/rental.service');
@@ -55,6 +55,16 @@ router.post('/bookings/:id/sos', requireAuth('customer'), sosLimiter, validate({
         priority: 'urgent',
     });
     await Booking.updateOne({ _id: booking._id }, { $set: { sosAt: new Date() } });
+    // Saved for every admin role, so an SOS is not missed when no console is open.
+    const admins = await Admin.find({ status: 'active' }).select('_id').lean();
+    await Promise.all(admins.map(admin => sendNotification({
+        recipient: admin._id,
+        role: 'admin',
+        type: 'booking.sos',
+        title: `SOS${booking.reference ? ` ${booking.reference}` : ''}: ${rider?.fullName || 'a rider'} needs help`,
+        body: `${where} Phone: ${rider?.phoneNumber}. Open Support for the urgent ticket.`,
+        booking,
+    })));
     emitToRoom('admins', 'sos', { bookingId: booking._id.toString(), ticketId: ticket._id.toString(), rider: rider?.fullName });
     await recordAudit(req, 'booking.sos', 'booking', booking._id, { ticket: ticket._id, location: req.body.location });
     res.status(201).json({
@@ -87,6 +97,8 @@ router.get('/bookings', requireAuth('customer', 'driver'), validate({ query: lis
 
     const [items, total] = await Promise.all([
         Booking.find(filter)
+            // Who declined a trip, and why, is internal to operations.
+            .select('-assignment.declines')
             .sort({ createdAt: -1 })
             .skip(skip)
             .limit(limit)

@@ -15,11 +15,11 @@ import ReceiptRounded from '@mui/icons-material/ReceiptRounded';
 import SupportAgentRounded from '@mui/icons-material/SupportAgentRounded';
 import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded';
 import CarImage from '../../shared/components/vehicles/CarImage';
-import { FareBreakdown, StatusChip } from '../../shared/components/ui';
+import { FareBreakdown, StatusChip, TimeSuggestions } from '../../shared/components/ui';
 import { RateDriver, SosButton } from '../bookings/components/TripActions';
 import { get, post } from '../../shared/api/apiClient';
 import { useRentalOptions } from '../../shared/api/useAppConfig';
-import { dateTime, km, money, PAYMENT_STATUS, RENTAL_TYPES, rentalRoute, toLocalInput, VEHICLE_CLASSES } from '../../shared/utils/format';
+import { dateTime, fromLocalInput, km, money, outsideIndia, PAYMENT_STATUS, RENTAL_TYPES, rentalRoute, toLocalInput, VEHICLE_CLASSES } from '../../shared/utils/format';
 import { useToast } from '../../app/providers/ToastProvider';
 
 const STEPS = [['pending_approval', 'Requested'], ['confirmed', 'Confirmed'], ['arrived', 'Chauffeur arrived'], ['in_progress', 'On trip'], ['completed', 'Completed']];
@@ -247,21 +247,31 @@ function CancelDialog({ booking, open, onClose }) {
   );
 }
 
-function RescheduleDialog({ booking, open, onClose }) {
+function RescheduleDialog({ booking, until, open, onClose }) {
   const [start, setStart] = useState(() => toLocalInput(booking.start));
   const toast = useToast();
   const refresh = useRefresh(booking);
+  // Inside the paid cancellation window, moving the trip keeps today's refund share.
+  const terms = useQuery({ queryKey: ['cancel-terms', booking._id], queryFn: () => get(`/rentals/${booking._id}/cancel-terms`), enabled: open, staleTime: 0 });
+  const refundPercent = terms.data?.terms.refundPercent;
   const move = useMutation({
-    mutationFn: () => post(`/rentals/${booking._id}/reschedule`, { start: new Date(start).toISOString() }),
+    mutationFn: () => post(`/rentals/${booking._id}/reschedule`, { start: fromLocalInput(start).toISOString() }),
     onSuccess: () => { toast.success('Pickup time changed'); onClose(); refresh(); },
-    onError: error => toast.error(error.message),
   });
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="xs">
       <DialogTitle>Change pickup time</DialogTitle>
       <DialogContent>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>The trip keeps the same length and price. We check that your car{booking.driver ? ' and chauffeur are' : ' is'} free at the new time.</Typography>
-        <TextField type="datetime-local" label="New pickup" value={start} onChange={e => setStart(e.target.value)} slotProps={{ inputLabel: { shrink: true } }} sx={{ mt: 1 }} fullWidth />
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>The trip keeps the same length and price. We check that your car{booking.driver ? ' and chauffeur are' : ' is'} free at the new time.{until ? ` You can change it until ${dateTime(until)}.` : ''}</Typography>
+        {refundPercent < 100 && (
+          <Alert severity="warning" sx={{ mb: 2 }}>Free cancellation has ended for this trip. If you move it and cancel later, you get at most a {refundPercent}% refund, the same as today.</Alert>
+        )}
+        <TextField type="datetime-local" label="New pickup" helperText={outsideIndia ? 'Indian time (IST)' : undefined} value={start} onChange={e => { setStart(e.target.value); move.reset(); }} slotProps={{ inputLabel: { shrink: true } }} sx={{ mt: 1 }} fullWidth />
+        {move.error && (
+          <Box sx={{ mt: 2 }}>
+            <TimeSuggestions error={move.error} onPick={time => { setStart(toLocalInput(time)); move.reset(); }} />
+          </Box>
+        )}
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 3 }}>
         <Button onClick={onClose}>Close</Button>
@@ -275,6 +285,10 @@ export default function RentalBookingDetails({ booking }) {
   const location = useLocation();
   const [dialog, setDialog] = useState(null);
   const changeable = CHANGEABLE.includes(booking.status) && new Date(booking.start) > new Date();
+  const { data: options } = useRentalOptions();
+  const rescheduleHours = options?.policy?.rescheduleHours;
+  const rescheduleUntil = rescheduleHours === undefined ? null : new Date(new Date(booking.start).getTime() - rescheduleHours * 3600e3);
+  const canReschedule = changeable && !(rescheduleUntil && rescheduleUntil < new Date());
   const stepIndex = STEPS.findIndex(([status]) => status === booking.status);
   const showPin = booking.pin && ['confirmed', 'arrived'].includes(booking.status) && booking.driver;
 
@@ -322,7 +336,7 @@ export default function RentalBookingDetails({ booking }) {
         {booking.status === 'completed' && booking.driver && <RateDriver booking={booking} />}
         <Divider />
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ flexWrap: 'wrap' }}>
-          {changeable && <Button variant="outlined" onClick={() => setDialog('reschedule')}>Change pickup time</Button>}
+          {canReschedule && <Button variant="outlined" onClick={() => setDialog('reschedule')}>Change pickup time</Button>}
           {changeable && <Button color="error" variant="outlined" onClick={() => setDialog('cancel')}>Cancel booking</Button>}
           <Button startIcon={<ReceiptRounded />} component={RouterLink} to={`/trips/${booking._id}/receipt`}>{booking.status === 'completed' ? 'Invoice' : 'Booking summary'}</Button>
           <Button startIcon={<SupportAgentRounded />} component={RouterLink} to={`/support?booking=${booking._id}`}>Get help</Button>
@@ -330,9 +344,12 @@ export default function RentalBookingDetails({ booking }) {
             <Button variant="contained" component={RouterLink} to={`/rentals?type=${booking.rentalType}`}>Book again</Button>
           )}
         </Stack>
+        {changeable && !canReschedule && (
+          <Typography variant="caption" color="text.secondary">The pickup time can be changed only until {rescheduleHours} hours before pickup. Contact support for help.</Typography>
+        )}
       </Stack>
       {dialog === 'cancel' && <CancelDialog booking={booking} open onClose={() => setDialog(null)} />}
-      {dialog === 'reschedule' && <RescheduleDialog booking={booking} open onClose={() => setDialog(null)} />}
+      {dialog === 'reschedule' && <RescheduleDialog booking={booking} until={rescheduleUntil} open onClose={() => setDialog(null)} />}
     </Container>
   );
 }

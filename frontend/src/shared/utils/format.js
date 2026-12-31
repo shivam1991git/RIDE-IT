@@ -4,9 +4,15 @@ const inrPrecise = new Intl.NumberFormat('en-IN', { style: 'currency', currency:
 export const money = value => inr.format(Math.round(value || 0));
 export const moneyPrecise = value => inrPrecise.format(value || 0);
 
-export const dateTime = value => new Date(value).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
-export const dateOnly = value => new Date(value).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-export const timeOnly = value => new Date(value).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+// Trips happen in Varanasi, so every time is shown and typed in Indian time,
+// even when the customer books from abroad.
+const timeZone = 'Asia/Kolkata';
+const IST_OFFSET_MS = 5.5 * 3600e3;
+export const outsideIndia = new Date().getTimezoneOffset() !== -330;
+
+export const dateTime = value => new Date(value).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone });
+export const dateOnly = value => new Date(value).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone });
+export const timeOnly = value => new Date(value).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone });
 
 export function relativeTime(value) {
   const diff = (Date.now() - new Date(value).getTime()) / 1000;
@@ -70,15 +76,17 @@ export function rentalRoute(booking) {
   return booking.pickup?.name || '';
 }
 
+// Number of the calendar day in India.
+const istDay = value => Math.floor((new Date(value).getTime() + IST_OFFSET_MS) / 86400000);
+
 // "Today, 6:30 pm" / "Tomorrow, 9:00 am" / "Sat 23 Nov, 7:15 am"
 export function friendlyDateTime(value) {
   const date = new Date(value);
-  const today = new Date();
-  const dayDiff = Math.round((new Date(date).setHours(0, 0, 0, 0) - new Date(today).setHours(0, 0, 0, 0)) / 86400000);
+  const dayDiff = istDay(date) - istDay(Date.now());
   const time = timeOnly(date);
   if (dayDiff === 0) return `Today, ${time}`;
   if (dayDiff === 1) return `Tomorrow, ${time}`;
-  return `${date.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}, ${time}`;
+  return `${date.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone })}, ${time}`;
 }
 
 // What the driver earns: promo discounts are paid by RIDE-IT, not the driver.
@@ -91,9 +99,8 @@ export const PREFERENCES = [
   ['assistance', 'Needs assistance'],
 ];
 
-// Datetime-local input value in the user's local time zone.
-export function toLocalInput(date) {
-  const d = new Date(date);
-  const pad = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
+// A date as the value of a datetime-local input, in Indian time, and back again.
+export const toLocalInput = date => new Date(new Date(date).getTime() + IST_OFFSET_MS).toISOString().slice(0, 16);
+export const fromLocalInput = value => new Date(`${value}+05:30`);
+// The start of that hour, for tidy default times.
+export const toHourInput = date => `${toLocalInput(date).slice(0, 13)}:00`;

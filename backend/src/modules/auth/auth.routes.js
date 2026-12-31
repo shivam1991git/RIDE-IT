@@ -7,6 +7,7 @@ const { validate, limiter } = require('../../core/middleware/request.middleware'
 const v = require('../../core/validation');
 const authService = require('./auth.service');
 const { sendMail } = require('../notifications/mailer.service');
+const { disconnectAccount } = require('../notifications/realtime.service');
 const { recordAudit } = require('../audit/audit.service');
 const { asyncHandler, unauthorized, badRequest, conflict, forbidden } = require('../../core/http');
 
@@ -109,6 +110,7 @@ router.post('/logout', (req, res) => {
 
 router.post('/logout-all', requireAuth(), asyncHandler(async (req, res) => {
     await accountModel(req.auth.role).updateOne({ _id: req.auth.id }, { $inc: { tokenVersion: 1 } });
+    disconnectAccount(req.auth.role, req.auth.id);
     authService.clearSession(res);
     res.json({ ok: true });
 }));
@@ -180,11 +182,13 @@ router.post('/forgot-password', resetLimiter, validate({
         account.resetPasswordExpires = expires;
         await account.save();
         const link = `${config.appUrl}/reset-password?token=${token}&role=${role}`;
-        await sendMail({
+        // Not awaited: a slow or failing mail server would otherwise reveal,
+        // through the delay or the error, that this email has an account.
+        sendMail({
             to: account.email,
             subject: 'Reset your RIDE-IT password',
             text: `Hi ${account.fullName},\n\nUse this link within 30 minutes to choose a new password:\n${link}\n\nIf you did not ask for this, you can ignore this email.`,
-        });
+        }).catch(error => console.error('Password reset email failed:', error.message));
     }
     // Same answer either way so the endpoint cannot be used to find accounts.
     res.json({ ok: true, message: 'If an account exists for that email, a reset link is on its way.' });
@@ -204,6 +208,7 @@ router.post('/reset-password', resetLimiter, validate({
     account.resetPasswordExpires = undefined;
     account.tokenVersion = (account.tokenVersion || 0) + 1;
     await account.save();
+    disconnectAccount(role, account._id);
     await recordAudit({ auth: { id: account._id, role } }, 'account.password_reset', role, account._id);
     res.json({ ok: true });
 }));

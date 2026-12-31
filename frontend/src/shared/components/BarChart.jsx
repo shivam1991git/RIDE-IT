@@ -86,9 +86,11 @@ export default function BarChart({ data, label, format = v => v, height = 200, c
           <Typography variant="subtitle2" sx={{ fontVariantNumeric: 'tabular-nums' }}>{format(data[active].value)}{data[active].extra ? ` · ${data[active].extra}` : ''}</Typography>
         </Box>
       )}
-      <Box component="table" sx={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
-        <caption>{caption || label}</caption>
-        <tbody>{data.map(d => <tr key={d.label}><th scope="row">{d.label}</th><td>{format(d.value)}</td></tr>)}</tbody>
+      <Box sx={{ position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
+        <table>
+          <caption>{caption || label}</caption>
+          <tbody>{data.map(d => <tr key={d.label}><th scope="row">{d.label}</th><td>{format(d.value)}</td></tr>)}</tbody>
+        </table>
       </Box>
     </Box>
   );
@@ -101,8 +103,8 @@ export function lastNDays(rows, days, key = 'value') {
     const date = new Date(Date.now() - (days - 1 - i) * 864e5);
     const id = date.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     return {
-      label: date.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }),
-      short: date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
+      label: date.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }),
+      short: date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }),
       value: map[id]?.[key] || 0,
       row: map[id],
     };

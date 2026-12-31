@@ -8,12 +8,13 @@ import {
 } from '@mui/material';
 import CloseRounded from '@mui/icons-material/CloseRounded';
 import SearchRounded from '@mui/icons-material/SearchRounded';
-import { FareBreakdown, RouteLine, StatusChip } from '../../../shared/components/ui';
+import { FareBreakdown, RouteLine, StatusChip, TimeSuggestions } from '../../../shared/components/ui';
 import { get, post } from '../../../shared/api/apiClient';
 import { useAppConfig } from '../../../shared/api/useAppConfig';
-import { dateTime, money, PAYMENT_STATUS, RENTAL_TYPES, rentalRoute, STATUS, toLocalInput, VEHICLE_CLASSES } from '../../../shared/utils/format';
+import { dateTime, fromLocalInput, money, PAYMENT_STATUS, RENTAL_TYPES, rentalRoute, STATUS, toLocalInput, VEHICLE_CLASSES } from '../../../shared/utils/format';
 import { useToast } from '../../../app/providers/ToastProvider';
 import { AdminHeader, DataTable, useAdminRole } from '../components/adminShared';
+import { TripIssues } from '../components/TripGuard';
 
 const VIEWS = [
   ['', 'All'],
@@ -82,7 +83,7 @@ function CandidateSelect({ label, rows, value, onChange, describe }) {
 }
 
 const carLabel = car => `${car.name} · ${car.registrationNumber || 'no reg.'} · ${VEHICLE_CLASSES[car.category] || car.category} · ${car.capacity} seats`;
-const driverLabel = driver => `${driver.fullName}${driver.rating?.average ? ` · ${driver.rating.average}★` : ''}${driver.declined ? ' · declined this trip' : ''}`;
+const driverLabel = driver => `${driver.fullName}${driver.rating?.average ? ` · ${driver.rating.average}★` : ''}${driver.recommended ? ' · best match' : ''}${driver.nearbyTrips ? ` · ${driver.nearbyTrips} other trip${driver.nearbyTrips > 1 ? 's' : ''} that day` : ''}${driver.declined ? ' · declined this trip' : ''}`;
 
 function ApprovePanel({ booking, candidates }) {
   const action = useAction(booking._id);
@@ -137,8 +138,9 @@ function ChangePanel({ booking, candidates }) {
       )}
       <Stack direction="row" spacing={1}>
         <TextField size="small" type="datetime-local" label="New pickup time" value={start} onChange={e => setStart(e.target.value)} slotProps={{ inputLabel: { shrink: true } }} sx={{ flex: 1 }} />
-        <Button variant="outlined" disabled={!start || action.isPending} onClick={() => action.mutate({ path: 'reschedule', body: { start: new Date(start).toISOString() }, message: 'Pickup time changed' })}>Reschedule</Button>
+        <Button variant="outlined" disabled={!start || action.isPending} onClick={() => action.mutate({ path: 'reschedule', body: { start: fromLocalInput(start).toISOString() }, message: 'Pickup time changed' })}>Reschedule</Button>
       </Stack>
+      {action.error?.details?.suggestions && <TimeSuggestions error={action.error} onPick={time => { setStart(toLocalInput(time)); action.reset(); }} />}
     </Panel>
   );
 }
@@ -166,7 +168,7 @@ function CancelPanel({ booking }) {
 
 function CompletePanel({ booking }) {
   const action = useAction(booking._id);
-  const [form, setForm] = useState({ actualKm: '', tolls: '', parking: '' });
+  const [form, setForm] = useState({ actualKm: '', tolls: '', parking: '', endedAt: toLocalInput(new Date()) });
   const set = name => e => setForm({ ...form, [name]: e.target.value });
   return (
     <Panel title="Close the trip for the chauffeur">
@@ -176,8 +178,10 @@ function CompletePanel({ booking }) {
         <TextField size="small" type="number" label="Tolls ₹" value={form.tolls} onChange={set('tolls')} />
         <TextField size="small" type="number" label="Parking ₹" value={form.parking} onChange={set('parking')} />
       </Box>
-      <Button variant="outlined" disabled={form.actualKm === '' || action.isPending}
-        onClick={() => action.mutate({ path: 'complete', body: { actualKm: Number(form.actualKm), tolls: Number(form.tolls || 0), parking: Number(form.parking || 0) }, message: 'Trip completed' })}>
+      <TextField size="small" type="datetime-local" label="Trip ended at" value={form.endedAt} onChange={set('endedAt')} slotProps={{ inputLabel: { shrink: true } }}
+        helperText="Extra hours are billed up to this time. If the chauffeur forgot to close the trip, enter when it really ended." />
+      <Button variant="outlined" disabled={form.actualKm === '' || !form.endedAt || action.isPending}
+        onClick={() => action.mutate({ path: 'complete', body: { endedAt: fromLocalInput(form.endedAt).toISOString(), actualKm: Number(form.actualKm), tolls: Number(form.tolls || 0), parking: Number(form.parking || 0) }, message: 'Trip completed' })}>
         Complete trip
       </Button>
     </Panel>
@@ -255,6 +259,7 @@ function Details({ id, onClose }) {
             <PaymentChip payment={booking.payment} />
             <Typography variant="body2" color="text.secondary">{booking.type === 'rental' ? (RENTAL_TYPES[booking.rentalType] || 'Rental') : `Ride · ${booking.category}`}</Typography>
           </Stack>
+          <TripIssues bookingId={booking._id} />
           {booking.status === 'rejected' && <Alert severity="error">Rejected: {booking.rejection?.reason}</Alert>}
           {booking.cancellation?.at && <Alert severity="info">Cancelled by {booking.cancellation.by}{booking.cancellation.reason ? `: ${booking.cancellation.reason}` : ''}{booking.cancellation.refundPercent !== undefined ? ` · refund ${booking.cancellation.refundPercent}% · charge ${money(booking.cancellation.charge || 0)}` : ''}</Alert>}
           {booking.assignment?.declines?.length > 0 && <Alert severity="warning">Declined by {booking.assignment.declines.length} chauffeur(s): {booking.assignment.declines.map(d => d.reason).join('; ')}</Alert>}
@@ -313,7 +318,9 @@ export default function BookingsPage() {
   const [q, setQ] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState(null);
+  // The open booking lives in the URL, so alerts and Trip Guard can link to it.
+  const selected = params.get('open');
+  const setSelected = id => setParams({ ...(view && { view }), ...(id && { open: id }) });
   useEffect(() => {
     const timer = setTimeout(() => { setSearch(q.trim()); setPage(1); }, 300);
     return () => clearTimeout(timer);
@@ -344,11 +351,11 @@ export default function BookingsPage() {
         <TextField size="small" placeholder="Search reference, customer name or phone" value={q} onChange={e => setQ(e.target.value)} sx={{ flex: 1, maxWidth: 420 }}
           slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchRounded fontSize="small" /></InputAdornment> } }} />
         {ridesEnabled && (
-          <TextField select size="small" label="Type" value={filters.type} onChange={e => { setFilters({ ...filters, type: e.target.value }); setPage(1); }} sx={{ minWidth: 120 }}>
+          <TextField select size="small" label="Type" value={filters.type} onChange={e => { setFilters({ ...filters, type: e.target.value }); setPage(1); }} sx={{ minWidth: 120, maxWidth: { sm: 160 } }}>
             <MenuItem value="">All</MenuItem><MenuItem value="ride">Rides</MenuItem><MenuItem value="rental">Chauffeur</MenuItem>
           </TextField>
         )}
-        <TextField select size="small" label="Status" value={filters.status} onChange={e => { setFilters({ ...filters, status: e.target.value }); setPage(1); }} sx={{ minWidth: 180 }}>
+        <TextField select size="small" label="Status" value={filters.status} onChange={e => { setFilters({ ...filters, status: e.target.value }); setPage(1); }} sx={{ minWidth: 180, maxWidth: { sm: 220 } }}>
           <MenuItem value="">All</MenuItem>
           {Object.entries(STATUS).map(([key, meta]) => <MenuItem key={key} value={key}>{meta.label}</MenuItem>)}
         </TextField>

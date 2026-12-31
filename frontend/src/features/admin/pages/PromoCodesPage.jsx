@@ -5,7 +5,7 @@ import {
 } from '@mui/material';
 import AddRounded from '@mui/icons-material/AddRounded';
 import { fieldErrors, get, patch, post } from '../../../shared/api/apiClient';
-import { dateTime, money, toLocalInput } from '../../../shared/utils/format';
+import { dateTime, fromLocalInput, money, toLocalInput } from '../../../shared/utils/format';
 import { useToast } from '../../../app/providers/ToastProvider';
 import { AdminHeader, DataTable } from '../components/adminShared';
 
@@ -47,7 +47,7 @@ function PromoForm({ initial, onClose }) {
         maxDiscount: Number(form.maxDiscount) || 0,
         minFare: Number(form.minFare) || 0,
         categories: form.categories,
-        validUntil: new Date(form.validUntil).toISOString(),
+        validUntil: fromLocalInput(form.validUntil).toISOString(),
         usageLimit: Number(form.usageLimit) || 0,
         perUserLimit: Number(form.perUserLimit) || 1,
         public: form.public,

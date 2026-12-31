@@ -50,19 +50,22 @@ Prices include GST (set in Settings). Each booking stores a snapshot of the rate
   - Free before confirmation.
   - Full refund more than 24 h before pickup; 50% between 6 and 24 h; none under 6 h.
   - The charge is never more than what the customer has paid.
+  - Customers can change the pickup time until 6 h before pickup (configurable). If the car or chauffeur is busy at the new time, the nearest free times are suggested.
+  - Moving a trip inside the paid window keeps that window's refund share, so rescheduling can't be used to avoid the charge.
   - Admins choose the refund share when they cancel, and must confirm before cancelling a trip that is under way.
 - **Admin roles.**
   - Super admin: everything, including rates, settings, the admin team and the audit log.
   - Operations: bookings, fleet, chauffeurs and payments.
   - Support: tickets, plus read-only access to bookings and people.
   - Role changes apply immediately, and the last super admin can't be removed.
+- **Trip Guard.** The admin overview lists open trips that will go wrong unless someone acts: not approved close to pickup, no chauffeur, not acknowledged, chauffeur late, papers expired, previous trip running over, trip past its end. Each has a reason and a next step, and operations gets one notification per problem.
 - **Safety.**
   - A 4-digit PIN is needed to start the trip.
   - SOS during the trip creates an urgent ticket and offers one tap to call 112 or text a trusted contact.
   - Chauffeurs can report breakdowns or accidents as urgent tickets.
   - Chauffeurs only ever see their own trips.
 
-Other features: printable invoice/booking summary, ratings with low scores flagged, fleet owners with agreement terms, booking references (`BK1001`…), notifications at every step, help centre tickets linked to a booking, and an assistant that answers from live rates and policies.
+Other features: printable invoice/booking summary, ratings with low scores flagged, fleet owners with agreement terms, booking references (`BK1001`…), notifications at every step, help centre tickets linked to a booking, and an assistant (English and simple Hinglish) that quotes live prices and answers questions about the customer's own trip: balance, chauffeur, cancellation cost. Prices and booking details never come from an AI model. All times are shown and entered in Indian time.
 
 ## Run locally
 

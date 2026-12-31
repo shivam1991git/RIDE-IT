@@ -5,6 +5,7 @@ const { createApp, isAllowedOrigin } = require('./src/app');
 const { attachRealtime } = require('./src/modules/notifications/realtime.service');
 const { ensureDefaultCategories } = require('./src/modules/rides/fare.service');
 const { ensureRentalDefaults } = require('./src/modules/rentals/rental.service');
+const { sendTripGuardAlerts } = require('./src/modules/rentals/trip-guard.service');
 const { expireStaleRideRequests, dispatchScheduledRides, rejectUnconfirmedRentals } = require('./src/modules/bookings/booking-lifecycle.service');
 
 async function start() {
@@ -19,6 +20,7 @@ async function start() {
 
     const sweeper = setInterval(() => {
         rejectUnconfirmedRentals().catch(error => console.error('Rental request sweep failed:', error.message));
+        sendTripGuardAlerts().catch(error => console.error('Trip Guard sweep failed:', error.message));
         expireStaleRideRequests().catch(error => console.error('Ride expiry sweep failed:', error.message));
         dispatchScheduledRides().catch(error => console.error('Scheduled ride dispatch failed:', error.message));
     }, 60 * 1000);

@@ -210,7 +210,7 @@ export default function DriverDashboardPage() {
         <StatCard label="Rating" value={driver?.rating?.average ?? '—'} hint={`${driver?.rating?.count || 0} ratings`} icon={StarRounded} />
       </Box>
 
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1.3fr 1fr' }, gap: 3, alignItems: 'start' }}>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(0, 1.3fr) minmax(0, 1fr)' }, gap: 3, alignItems: 'start' }}>
         <Box>
           <Typography variant="h5" sx={{ mb: 1.5 }}>Your assigned trips</Typography>
           {!approved ? null : assignments.isLoading ? <CardSkeleton rows={2} height={110} /> : assignments.data?.upcoming?.length ? (

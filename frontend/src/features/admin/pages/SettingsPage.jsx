@@ -30,6 +30,7 @@ export default function SettingsPage() {
       bufferMinutes: Number(form.bufferMinutes),
       minLeadHours: Number(form.minLeadHours),
       maxAdvanceDays: Number(form.maxAdvanceDays),
+      rescheduleHours: Number(form.rescheduleHours),
       cancellation: {
         freeHours: Number(form.cancellation.freeHours),
         partialHours: Number(form.cancellation.partialHours),
@@ -67,6 +68,7 @@ export default function SettingsPage() {
         <Section title="Booking window" subtitle="How far ahead customers can book, and the free time kept after each trip.">
           {num('minLeadHours', 'Minimum notice (hours)', 'Time we need to confirm a car and chauffeur')}
           {num('maxAdvanceDays', 'Book up to (days ahead)')}
+          {num('rescheduleHours', 'Change pickup until (hours before)', 'After this only the team can move a trip')}
           {num('bufferMinutes', 'Turnaround after a trip (min)', 'Cleaning and travel to the next pickup')}
         </Section>
         <Section title="Cancellation policy" subtitle="Applies to confirmed bookings. Unconfirmed requests are always free to cancel.">

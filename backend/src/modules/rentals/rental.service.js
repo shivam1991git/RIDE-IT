@@ -77,11 +77,13 @@ async function ensureRentalDefaults() {
 }
 
 async function getSettings() {
-    return Settings.findOneAndUpdate(
+    const settings = await Settings.findOneAndUpdate(
         { key: 'global' },
         { $setOnInsert: { key: 'global' } },
         { upsert: true, new: true, setDefaultsOnInsert: true },
     ).lean();
+    // Settings saved before this rule existed do not have it yet.
+    return { rescheduleHours: Settings.schema.path('rescheduleHours').getDefault(), ...settings };
 }
 
 async function getActiveRates() {
@@ -96,6 +98,9 @@ const formatDateTime = date => new Date(date).toLocaleString('en-IN', { day: 'nu
 
 // Index of the calendar day in India, so outstation days follow local dates.
 const istDay = date => Math.floor((new Date(date).getTime() + IST_OFFSET) / (24 * HOUR));
+
+// The moment today began in India, whatever time zone the server runs in.
+const startOfIstDay = (date = new Date()) => new Date(istDay(date) * 24 * HOUR - IST_OFFSET);
 
 // Calendar days a trip touches (a trip from 6 pm to 2 pm next day is 2 days).
 const calendarDays = (start, end) => istDay(end) - istDay(start) + 1;
@@ -382,6 +387,49 @@ async function findBusyIds(kind, ids, start, end, exceptBooking) {
     return new Set(busy.map(item => item._id.toString()));
 }
 
+const SUGGESTION_STEP = HOUR / 2;
+
+/**
+ * The nearest pickup times to `wanted`, between `from` and `to`, when a booking's
+ * own car and driver are free: the closest earlier time, the closest later time,
+ * and the closest other day at the same time of day. Closest first. Nothing is
+ * held; moving the booking checks again.
+ */
+async function findNearestStarts(booking, wanted, { from, to, checkCustomer }) {
+    const start = new Date(booking.start).getTime();
+    const tripLength = new Date(booking.end).getTime() - start;
+    const blockLength = new Date(booking.blockEnd || booking.end).getTime() - start;
+    const [car, driver, otherTrips] = await Promise.all([
+        Car.findById(booking.car).select('+slots').lean(),
+        booking.driver ? Driver.findById(booking.driver).select('+slots').lean() : null,
+        checkCustomer ? Booking.find({ _id: { $ne: booking._id }, user: booking.user, type: 'rental', status: { $in: OPEN_STATUSES } }).select('start end').lean() : [],
+    ]);
+    if (!car || (booking.driver && !driver)) return [];
+    const locks = [...(car.slots || []), ...(driver?.slots || [])].filter(slot => slot.active && !slot.booking.equals(booking._id));
+    const clashes = (periods, begin, end) => periods.some(period => new Date(period.start) < end && new Date(period.end) > begin);
+    const isFree = time => {
+        if (time < from || time > to || time === start) return false;
+        const blockEnd = new Date(time + blockLength);
+        return !clashes(locks, time, time + blockLength)
+            && !clashes(otherTrips, time, time + tripLength)
+            && !getCarComplianceIssue(car, blockEnd)
+            && !(driver && getDriverComplianceIssue(driver, blockEnd));
+    };
+    const search = (first, step) => {
+        for (let time = first; step > 0 ? time <= to : time >= from; time += step) if (isFree(time)) return time;
+        return null;
+    };
+    const target = wanted.getTime();
+    const found = [
+        search(Math.floor(target / SUGGESTION_STEP) * SUGGESTION_STEP, -SUGGESTION_STEP),
+        search(Math.ceil(target / SUGGESTION_STEP) * SUGGESTION_STEP, SUGGESTION_STEP),
+    ];
+    const distance = time => Math.abs(time - target);
+    const byDistance = (a, b) => distance(a) - distance(b);
+    const sameTime = [search(target + 24 * HOUR, 24 * HOUR), search(target - 24 * HOUR, -24 * HOUR)].filter(Boolean).sort(byDistance);
+    return [...new Set([...found, sameTime[0]].filter(Boolean))].sort(byDistance).map(time => new Date(time));
+}
+
 // ---------- References ----------
 
 async function nextBookingReference() {
@@ -416,6 +464,11 @@ function getCancellationTerms(booking, settings, { refundPercent: override, now 
     } else {
         refundPercent = 0;
         rule = 'late';
+    }
+    const cap = booking.rescheduleRefundCap;
+    if (['free', 'partial'].includes(rule) && cap !== undefined && cap !== null && cap < refundPercent) {
+        refundPercent = cap;
+        rule = 'rescheduled';
     }
     const paid = Math.max(0, (booking.payment?.paid || 0) - (booking.payment?.refunded || 0));
     const policyCharge = rupees((booking.totalAmount * (100 - refundPercent)) / 100);
@@ -532,11 +585,13 @@ module.exports = {
     releaseSlot,
     moveSlot,
     findBusyIds,
+    findNearestStarts,
     nextBookingReference,
     getCancellationTerms,
     summarizePayments,
     syncPaymentSummary,
     calculateFinalBill,
+    startOfIstDay,
     calendarDays,
     nightsBetween,
     formatDate,

@@ -16,6 +16,10 @@ Each finding links to the automated test that verifies the fix. All tests are in
 | S10 | Medium | CORS allowed any `*.vercel.app` origin | Explicit allowlist (`FRONTEND_URLS`) plus an origin check on state-changing requests | "CORS only allows configured origins…" |
 | S11 | Low | Public car list exposed booking ids; no unique indexes | Public API returns busy intervals only; case-insensitive unique indexes on username and email | `rentals.test.js`, `auth.test.js` duplicate tests |
 | S12 | Info | Plaintext passwords possibly in the database | bcrypt (12 rounds), upgraded on login with a constant-time compare; migration reports remaining plaintext passwords | `auth.test.js`: legacy upgrade test |
+| S13 | High | Refunds recorded at the same moment could add up to more than the customer had paid | The refundable amount is claimed in one atomic update | `edge-cases.test.js` |
+| S14 | Medium | Live-update sockets stayed open after suspension, "sign out everywhere" or a password reset | Sockets are disconnected when the session is revoked | Checked by hand for "sign out everywhere", with a real socket client |
+| S15 | Low | A chauffeur's decline reason was visible to the customer | Hidden from booking lists and from the timeline text | `edge-cases.test.js` |
+| S16 | Low | Chat history with booking details stayed in the browser tab after sign-out | Cleared when the account changes | Browser check |
 
 ## Also added
 
@@ -29,6 +33,8 @@ Each finding links to the automated test that verifies the fix. All tests are in
 
 ## Remaining risks
 
+- Changing your own password does not cut live-update sockets already open on other devices; their API access does end.
+- Rate-limit counters are in memory, so they reset on restart and are per server.
 - No email or phone verification at sign-up. Reset emails need SMTP configured.
 - Free map services have no SLA (see DEPLOYMENT.md).
 - Card payments were tested against a stubbed Stripe client. They have not been run end to end with real Stripe test keys, because no keys were available.
