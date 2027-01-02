@@ -12,7 +12,7 @@ async function getBookingForViewer(id, auth) {
     const query = Booking.findById(id)
         .populate('car', 'name image capacity fuelType category registrationNumber luggage ac rentPerHour')
         .populate('driver', DRIVER_PUBLIC)
-        .populate('user', CUSTOMER_PUBLIC);
+        .populate('user', auth.role === 'admin' ? `${CUSTOMER_PUBLIC} email emailVerifiedAt` : CUSTOMER_PUBLIC);
     if (auth.role === 'customer' || auth.role === 'admin') query.select('+pin +routeGeometry +shareToken');
     else query.select('+routeGeometry');
 

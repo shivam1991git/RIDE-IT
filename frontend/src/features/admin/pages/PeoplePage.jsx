@@ -161,7 +161,7 @@ export default function PeoplePage({ role }) {
   }, [q]);
 
   const params = new URLSearchParams({ page, limit: 20, ...(search && { q: search }), ...(status && { status }) });
-  const { data, isLoading } = useQuery({ queryKey: ['admin', meta.path, params.toString()], queryFn: () => get(`/admin/${meta.path}?${params}`) });
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['admin', meta.path, params.toString()], queryFn: () => get(`/admin/${meta.path}?${params}`) });
 
   const update = useMutation({
     mutationFn: ({ id, body }) => patch(`/admin/${meta.path}/${id}`, body),
@@ -196,7 +196,7 @@ export default function PeoplePage({ role }) {
 
   const columns = [
     { key: 'fullName', label: 'Name', render: row => <Box><Typography variant="body2" sx={{ fontWeight: 600 }}>{row.fullName}</Typography><Typography variant="caption" color="text.secondary">@{row.username}</Typography></Box> },
-    { key: 'contact', label: 'Contact', render: row => <Box><Typography variant="body2">{row.email}</Typography><Typography variant="caption" color="text.secondary">{row.phoneNumber}</Typography></Box> },
+    { key: 'contact', label: 'Contact', render: row => <Box><Typography variant="body2">{row.email}</Typography><Typography variant="caption" color="text.secondary">{row.phoneNumber}{role !== 'admin' && !row.emailVerifiedAt ? ' · email not confirmed' : ''}</Typography></Box> },
     ...(role === 'admin' ? [{ key: 'adminRole', label: 'Role', render: row => <Chip size="small" variant="outlined" label={ADMIN_ROLES.find(([key]) => key === (row.adminRole || 'super'))?.[1]} /> }] : []),
     ...(role === 'driver' ? [
       { key: 'licenceExpiry', label: 'Licence', render: row => <Stack spacing={0.5}><Typography variant="caption">{row.drivingLicenseNumber}</Typography><ExpiryChip date={row.licenseExpiry} /></Stack> },
@@ -223,7 +223,7 @@ export default function PeoplePage({ role }) {
           {meta.statuses.map(s => <MenuItem key={s} value={s} sx={{ textTransform: 'capitalize' }}>{s}</MenuItem>)}
         </TextField>
       </Stack>
-      <DataTable columns={columns} rows={data?.items || []} loading={isLoading} page={page} total={data?.total} onPage={setPage} empty={status === 'pending' ? 'No applications waiting. Nice work!' : 'No accounts match.'} />
+      <DataTable columns={columns} rows={data?.items || []} loading={isLoading} error={error} onRetry={refetch} page={page} total={data?.total} onPage={setPage} empty={status === 'pending' ? 'No applications waiting. Nice work!' : 'No accounts match.'} />
       <CreateDialog role={role} open={creating} onClose={() => setCreating(false)} />
       <ComplianceDialog driver={compliance} onClose={() => setCompliance(null)} />
     </>

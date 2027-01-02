@@ -34,6 +34,12 @@ function useAction(id, { inline = false } = {}) {
   });
 }
 
+// The chauffeur should know that other cars travel with this one.
+function GroupNote({ group }) {
+  if (!group) return null;
+  return <Alert severity="info">Car {group.position} of {group.size} for the same customer. Each car has its own PIN and bill.</Alert>;
+}
+
 function Customer({ user }) {
   return (
     <Stack direction="row" spacing={2} sx={{ alignItems: 'center', p: 2, borderRadius: 4, bgcolor: 'action.hover' }}>
@@ -209,6 +215,7 @@ export default function ChauffeurJobDetails({ booking }) {
           </Alert>
         )}
 
+        <GroupNote group={booking.group} />
         <Customer user={booking.user} />
 
         <Card sx={{ p: 2 }}>

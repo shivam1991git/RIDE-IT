@@ -13,6 +13,8 @@ const slotSchema = new mongoose.Schema({
     end: { type: Date, required: true },
     booking: { type: mongoose.Schema.Types.ObjectId, ref: 'bookings', required: true },
     active: { type: Boolean, default: true },
+    // When it was reserved or last moved; lets the clean-up skip requests in progress.
+    at: Date,
 }, { _id: false });
 
 const documentSchema = new mongoose.Schema({

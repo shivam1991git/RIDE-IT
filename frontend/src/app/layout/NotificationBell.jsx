@@ -20,7 +20,7 @@ export default function NotificationBell() {
 
   const open = item => {
     setAnchor(null);
-    if (!item.readAt) post(`/notifications/${item._id}/read`).then(() => queryClient.invalidateQueries({ queryKey: ['notifications'] }));
+    if (!item.readAt) post(`/notifications/${item._id}/read`).then(() => queryClient.invalidateQueries({ queryKey: ['notifications'] })).catch(() => {});
     if (item.booking) navigate({ driver: `/driver/jobs/${item.booking}`, admin: `/admin/bookings?open=${item.booking}` }[role] || `/trips/${item.booking}`);
   };
 

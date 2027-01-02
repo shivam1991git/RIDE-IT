@@ -356,7 +356,7 @@ async function reserveSlot(kind, id, bookingId, start, end) {
     const { model, extra } = LOCKS[kind];
     const result = await model.updateOne(
         { _id: id, ...extra, slots: { $not: overlapping(start, end) } },
-        { $push: { slots: { start, end, booking: bookingId, active: true } } },
+        { $push: { slots: { start, end, booking: bookingId, active: true, at: new Date() } } },
     );
     return result.modifiedCount === 1;
 }
@@ -375,10 +375,45 @@ async function moveSlot(kind, id, bookingId, start, end) {
     const { model } = LOCKS[kind];
     const result = await model.updateOne(
         { _id: id, slots: { $not: overlapping(start, end, bookingId) } },
-        { $set: { 'slots.$[slot].start': start, 'slots.$[slot].end': end } },
+        { $set: { 'slots.$[slot].start': start, 'slots.$[slot].end': end, 'slots.$[slot].at': new Date() } },
         { arrayFilters: [{ 'slot.booking': bookingId, 'slot.active': true }] },
     );
     return result.matchedCount === 1;
+}
+
+// Every step that reserves and then saves finishes well within this.
+const SLOT_GRACE_MS = 10 * 60 * 1000;
+
+/**
+ * Repairs slots left behind when the server stopped between holding a car or
+ * driver and saving the booking. A slot is freed if its booking was never saved,
+ * is closed, or uses another car or driver; if the booking kept its old time,
+ * the slot goes back to that time.
+ */
+async function repairSlots(now = new Date()) {
+    const result = { released: 0, moved: 0 };
+    const settledBefore = now.getTime() - SLOT_GRACE_MS;
+    for (const kind of ['car', 'driver']) {
+        const holders = await LOCKS[kind].model.find({ slots: { $elemMatch: { active: true, end: { $gt: now } } } }).select('slots').lean();
+        const open = holders.flatMap(holder => holder.slots
+            .filter(slot => slot.active && slot.end > now && (slot.at || slot.booking.getTimestamp()).getTime() < settledBefore)
+            .map(slot => ({ ...slot, holder: holder._id })));
+        const bookings = await Booking.find({ _id: { $in: open.map(slot => slot.booking) } }).select('status start end blockEnd car driver').lean();
+        const byId = new Map(bookings.map(booking => [booking._id.toString(), booking]));
+        for (const slot of open) {
+            const booking = byId.get(slot.booking.toString());
+            const unused = !booking || ['cancelled', 'rejected'].includes(booking.status) || booking[kind]?.toString() !== slot.holder.toString();
+            if (unused) {
+                await releaseSlot(kind, slot.holder, slot.booking);
+                result.released += 1;
+            } else if (booking.start && booking.start.getTime() !== slot.start.getTime()) {
+                if (await moveSlot(kind, slot.holder, slot.booking, booking.start, booking.blockEnd || booking.end)) result.moved += 1;
+                else console.error(`Slot of booking ${slot.booking} does not match its time and overlaps another trip`);
+            }
+        }
+    }
+    if (result.released || result.moved) console.warn('Repaired availability slots:', result);
+    return result;
 }
 
 // Ids (as strings) of the given cars or drivers that are busy during [start, end).
@@ -387,33 +422,45 @@ async function findBusyIds(kind, ids, start, end, exceptBooking) {
     return new Set(busy.map(item => item._id.toString()));
 }
 
+// The customer's trips that `booking` may clash with. Cars of the same group
+// belong together, so they never count.
+const otherTripsOf = booking => ({
+    user: booking.user,
+    _id: { $ne: booking._id },
+    ...(booking.group?.id ? { 'group.id': { $ne: booking.group.id } } : {}),
+});
+
 const SUGGESTION_STEP = HOUR / 2;
 
 /**
- * The nearest pickup times to `wanted`, between `from` and `to`, when a booking's
- * own car and driver are free: the closest earlier time, the closest later time,
+ * The nearest pickup times to `wanted`, between `from` and `to`, when the cars and
+ * drivers of a booking (or of all bookings of a group) are free: the closest earlier time, the closest later time,
  * and the closest other day at the same time of day. Closest first. Nothing is
  * held; moving the booking checks again.
  */
-async function findNearestStarts(booking, wanted, { from, to, checkCustomer }) {
+async function findNearestStarts(bookings, wanted, { from, to, checkCustomer }) {
+    // Cars of one group always have the same trip length.
+    const [booking] = bookings;
     const start = new Date(booking.start).getTime();
     const tripLength = new Date(booking.end).getTime() - start;
     const blockLength = new Date(booking.blockEnd || booking.end).getTime() - start;
-    const [car, driver, otherTrips] = await Promise.all([
-        Car.findById(booking.car).select('+slots').lean(),
-        booking.driver ? Driver.findById(booking.driver).select('+slots').lean() : null,
-        checkCustomer ? Booking.find({ _id: { $ne: booking._id }, user: booking.user, type: 'rental', status: { $in: OPEN_STATUSES } }).select('start end').lean() : [],
+    const driverIds = bookings.map(item => item.driver).filter(Boolean);
+    const [cars, drivers, otherTrips] = await Promise.all([
+        Car.find({ _id: { $in: bookings.map(item => item.car) } }).select('+slots').lean(),
+        Driver.find({ _id: { $in: driverIds } }).select('+slots').lean(),
+        checkCustomer ? Booking.find({ ...otherTripsOf(booking), type: 'rental', status: { $in: OPEN_STATUSES } }).select('start end').lean() : [],
     ]);
-    if (!car || (booking.driver && !driver)) return [];
-    const locks = [...(car.slots || []), ...(driver?.slots || [])].filter(slot => slot.active && !slot.booking.equals(booking._id));
+    if (!cars.length || drivers.length < new Set(driverIds.map(String)).size) return [];
+    const own = new Set(bookings.map(item => item._id.toString()));
+    const locks = [...cars, ...drivers].flatMap(item => item.slots || []).filter(slot => slot.active && !own.has(slot.booking.toString()));
     const clashes = (periods, begin, end) => periods.some(period => new Date(period.start) < end && new Date(period.end) > begin);
     const isFree = time => {
-        if (time < from || time > to || time === start) return false;
+        if (time < from || time > to || bookings.every(item => new Date(item.start).getTime() === time)) return false;
         const blockEnd = new Date(time + blockLength);
         return !clashes(locks, time, time + blockLength)
             && !clashes(otherTrips, time, time + tripLength)
-            && !getCarComplianceIssue(car, blockEnd)
-            && !(driver && getDriverComplianceIssue(driver, blockEnd));
+            && !cars.some(car => getCarComplianceIssue(car, blockEnd))
+            && !drivers.some(driver => getDriverComplianceIssue(driver, blockEnd));
     };
     const search = (first, step) => {
         for (let time = first; step > 0 ? time <= to : time >= from; time += step) if (isFree(time)) return time;
@@ -435,6 +482,42 @@ async function findNearestStarts(booking, wanted, { from, to, checkCustomer }) {
 async function nextBookingReference() {
     const counter = await Counter.findOneAndUpdate({ _id: 'booking' }, { $inc: { seq: 1 } }, { upsert: true, new: true });
     return `BK${1000 + counter.seq}`;
+}
+
+// ---------- Groups (several cars in one request) ----------
+
+const MAX_GROUP_CARS = 5;
+
+/**
+ * Seats passengers across the cars of a group, keeping them equally full.
+ * Returns one number per car (at least 1), or null if they do not fit.
+ */
+function seatPassengers(passengers, capacities) {
+    if (passengers > capacities.reduce((sum, seats) => sum + seats, 0)) return null;
+    const seated = capacities.map(() => 1);
+    for (let left = passengers - capacities.length; left > 0; left -= 1) {
+        const emptiest = seated.reduce((best, count, i) => (count / capacities[i] < seated[best] / capacities[best] ? i : best), 0);
+        seated[emptiest] += 1;
+    }
+    return seated;
+}
+
+/**
+ * Splits whole rupees in proportion to `limits`, never more than each limit.
+ * The shares always add up to `amount` (which must not exceed the limits' sum).
+ */
+function splitAmount(amount, limits) {
+    const total = limits.reduce((sum, limit) => sum + limit, 0);
+    if (!total) return limits.map(() => 0);
+    const shares = limits.map(limit => Math.floor((amount * limit) / total));
+    let left = amount - shares.reduce((sum, share) => sum + share, 0);
+    for (let i = 0; left > 0; i = (i + 1) % limits.length) {
+        if (shares[i] < limits[i]) {
+            shares[i] += 1;
+            left -= 1;
+        }
+    }
+    return shares;
 }
 
 // ---------- Cancellation policy ----------
@@ -584,9 +667,14 @@ module.exports = {
     reserveSlot,
     releaseSlot,
     moveSlot,
+    repairSlots,
     findBusyIds,
     findNearestStarts,
+    otherTripsOf,
     nextBookingReference,
+    MAX_GROUP_CARS,
+    seatPassengers,
+    splitAmount,
     getCancellationTerms,
     summarizePayments,
     syncPaymentSummary,

@@ -8,7 +8,7 @@ import DirectionsCarRounded from '@mui/icons-material/DirectionsCarRounded';
 import TodayRounded from '@mui/icons-material/TodayRounded';
 import PendingActionsRounded from '@mui/icons-material/PendingActionsRounded';
 import BarChart, { lastNDays } from '../../../shared/components/BarChart';
-import { CardSkeleton, StatCard, StatusChip } from '../../../shared/components/ui';
+import { CardSkeleton, LoadError, StatCard, StatusChip } from '../../../shared/components/ui';
 import { get } from '../../../shared/api/apiClient';
 import { dateOnly, money, RENTAL_TYPES, STATUS } from '../../../shared/utils/format';
 import { AdminHeader } from '../components/adminShared';
@@ -37,8 +37,9 @@ function Attention({ attention, totals }) {
 }
 
 export default function OverviewPage() {
-  const { data, isLoading } = useQuery({ queryKey: ['admin', 'stats'], queryFn: () => get('/admin/stats'), refetchInterval: 60000 });
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['admin', 'stats'], queryFn: () => get('/admin/stats'), refetchInterval: 60000 });
   if (isLoading) return <CardSkeleton rows={4} height={120} />;
+  if (!data) return <LoadError error={error} onRetry={refetch} />;
   const { totals, attention, bookingsByStatus, revenue, daily, rentalsByType, complianceAlerts, complianceAlertCount } = data;
   const completedRevenue = Object.values(revenue).reduce((sum, row) => sum + row.total, 0);
   const completed = Object.values(revenue).reduce((sum, row) => sum + row.count, 0);

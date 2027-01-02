@@ -132,7 +132,7 @@ function PromoForm({ initial, onClose }) {
 
 export default function PromoCodesPage() {
   const [editing, setEditing] = useState(null);
-  const { data, isLoading } = useQuery({ queryKey: ['admin', 'promos'], queryFn: () => get('/admin/promos') });
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['admin', 'promos'], queryFn: () => get('/admin/promos') });
   const columns = [
     { key: 'code', label: 'Code', render: row => <Chip size="small" label={row.code} sx={{ fontWeight: 700, fontFamily: 'ui-monospace, monospace' }} /> },
     { key: 'offer', label: 'Offer', render: row => <Typography variant="body2">{describe(row)}</Typography> },
@@ -149,7 +149,7 @@ export default function PromoCodesPage() {
         subtitle="Discounts riders apply at booking. Uses are given back automatically when a ride is cancelled or no driver is found."
         action={<Button variant="contained" startIcon={<AddRounded />} onClick={() => setEditing({})}>New promo</Button>}
       />
-      <DataTable columns={columns} rows={data?.items || []} loading={isLoading} empty="No promo codes yet. Create one to run an offer." />
+      <DataTable columns={columns} rows={data?.items || []} loading={isLoading} error={error} onRetry={refetch} empty="No promo codes yet. Create one to run an offer." />
       {editing && <PromoForm initial={editing} onClose={() => setEditing(null)} />}
     </>
   );

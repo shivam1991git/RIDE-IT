@@ -1,4 +1,5 @@
 const { z } = require('zod');
+const { isLeakedPassword } = require('./leaked-password');
 const { VEHICLE_CATEGORIES } = require('../modules/accounts/account.model');
 
 const required = label => ({ error: issue => (issue.input === undefined ? `${label} is required` : `${label} must be text`) });
@@ -11,7 +12,8 @@ const trimmed = (min, max, label) => z.string(required(label))
 const password = z.string(required('Password'))
     .min(8, 'Password must be at least 8 characters')
     .max(72, 'Password must be at most 72 characters')
-    .refine(value => /[A-Za-z]/.test(value) && /\d/.test(value), 'Password must contain a letter and a number');
+    .refine(value => /[A-Za-z]/.test(value) && /\d/.test(value), 'Password must contain a letter and a number')
+    .refine(value => !isLeakedPassword(value), 'This password is publicly known. Choose another one');
 
 const username = trimmed(3, 30, 'Username').regex(/^[a-zA-Z0-9_.]+$/, 'Username can only use letters, numbers, dots and underscores');
 const email = z.string(required('Email')).trim().toLowerCase().email('Enter a valid email address').max(120);

@@ -138,7 +138,7 @@ const QUESTIONS = {
 function findQuestion(text) {
     // Rules ("what is the cancellation policy?") are for the knowledge base.
     if (/\b(polic(y|ies)|become|join|work|verif\w*|apply)\b/.test(text)) return null;
-    const reference = text.match(/\bbk ?-?(\d{4,})\b/)?.[1];
+    const reference = text.match(/\bbk ?-?(\d{4,}(?:-\d)?)\b/)?.[1];
     const mine = MINE.test(text);
     const howTo = /\b(how (do|can|to|should)|kaise)\b/.test(text);
     if (QUESTIONS.cancel.test(text)) {
@@ -155,7 +155,8 @@ async function findTrip(auth, { kind, reference }) {
     const filter = { user: auth.id, type: 'rental', rentalType: { $exists: true } };
     const load = query => query.populate('car', 'name registrationNumber').populate('driver', 'fullName phoneNumber').lean();
     // The owner is part of the query, so another customer's reference finds nothing.
-    if (reference) return load(Booking.findOne({ ...filter, reference: `BK${reference}` }));
+    // BK1050 finds the first car of a group; BK1050-2 finds that car.
+    if (reference) return load(Booking.findOne({ ...filter, $or: [{ reference: `BK${reference}` }, { 'group.reference': `BK${reference}` }] }).sort({ 'group.position': 1 }));
     const next = await load(Booking.findOne({ ...filter, status: { $in: rentals.OPEN_STATUSES } }).sort({ start: 1 }));
     if (next || kind !== 'balance') return next;
     return load(Booking.findOne({ ...filter, status: 'completed' }).sort({ start: -1 }));

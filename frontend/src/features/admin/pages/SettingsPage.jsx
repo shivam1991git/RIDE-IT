@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Box, Button, Card, Stack, TextField, Typography } from '@mui/material';
-import { CardSkeleton } from '../../../shared/components/ui';
+import { CardSkeleton, LoadError } from '../../../shared/components/ui';
 import { fieldErrors, get, patch } from '../../../shared/api/apiClient';
 import { useToast } from '../../../app/providers/ToastProvider';
 import { AdminHeader } from '../components/adminShared';
@@ -18,7 +18,7 @@ function Section({ title, subtitle, children }) {
 }
 
 export default function SettingsPage() {
-  const { data, isLoading } = useQuery({ queryKey: ['admin', 'settings'], queryFn: () => get('/admin/settings') });
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['admin', 'settings'], queryFn: () => get('/admin/settings') });
   const [form, setForm] = useState(null);
   const [errors, setErrors] = useState({});
   const queryClient = useQueryClient();
@@ -50,12 +50,13 @@ export default function SettingsPage() {
     },
     onError: error => { setErrors(fieldErrors(error)); toast.error(error.message); },
   });
+  if (!data && !isLoading) return <LoadError error={error} onRetry={refetch} />;
   if (isLoading || !form) return <CardSkeleton rows={3} height={140} />;
   const num = (name, label, helper) => (
     <TextField size="small" type="number" label={label} value={form[name]} onChange={e => setForm({ ...form, [name]: e.target.value })} helperText={errors[name] || helper} error={Boolean(errors[name])} />
   );
   const policy = (name, label, helper) => (
-    <TextField size="small" type="number" label={label} value={form.cancellation[name]} onChange={e => setForm({ ...form, cancellation: { ...form.cancellation, [name]: e.target.value } })} helperText={helper} />
+    <TextField size="small" type="number" label={label} value={form.cancellation[name]} onChange={e => setForm({ ...form, cancellation: { ...form.cancellation, [name]: e.target.value } })} helperText={errors[`cancellation.${name}`] || helper} error={Boolean(errors[`cancellation.${name}`])} />
   );
   const text = (name, label, helper) => (
     <TextField size="small" label={label} value={form[name] || ''} onChange={e => setForm({ ...form, [name]: e.target.value })} helperText={errors[name] || helper} error={Boolean(errors[name])} />

@@ -1,5 +1,5 @@
 // Small shared building blocks used across pages.
-import { Alert, Box, Card, Chip, Skeleton, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, Chip, Skeleton, Stack, Typography } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import { dateTime, friendlyDateTime, PREFERENCES, STATUS } from '../utils/format';
 
@@ -58,6 +58,16 @@ export function StatCard({ label, value, hint, icon: Icon, accent = 'primary' })
       </Typography>
       {hint && <Typography variant="caption" color="text.secondary">{hint}</Typography>}
     </Card>
+  );
+}
+
+// Shown instead of a list or page that could not be loaded, so a failed request
+// never looks like "nothing here".
+export function LoadError({ error, onRetry }) {
+  return (
+    <Alert severity="error" action={onRetry && <Button color="inherit" size="small" onClick={() => onRetry()}>Try again</Button>}>
+      {error?.message || 'This could not be loaded.'}
+    </Alert>
   );
 }
 

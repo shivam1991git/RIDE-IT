@@ -6,7 +6,9 @@ const { Notification } = require('../notifications/notification.model');
 const { SupportTicket } = require('../support/support-ticket.model');
 const { Feedback } = require('../support/feedback.model');
 const { requireAuth } = require('../../core/middleware/auth.middleware');
-const { validate, idParams, limiter } = require('../../core/middleware/request.middleware');
+const { validate, idParams, limiter, passwordCheckLimiter } = require('../../core/middleware/request.middleware');
+const { verifyPassword } = require('../auth/auth.service');
+const { sendVerificationEmail } = require('../auth/email-verification.service');
 const { recordAudit } = require('../audit/audit.service');
 const { emitToRoom } = require('../notifications/realtime.service');
 const v = require('../../core/validation');
@@ -17,15 +19,30 @@ const { z } = v;
 
 // ---------- Profile ----------
 
+const limitPasswordChecks = (req, res, next) => (req.body.currentPassword ? passwordCheckLimiter(req, res, next) : next());
+
 router.patch('/me', requireAuth(), validate({
-    body: z.object({ ...v.profileFields, email: v.email }).partial(),
-}), asyncHandler(async (req, res) => {
+    body: z.object({ ...v.profileFields, email: v.email, currentPassword: z.string().max(200) }).partial(),
+}), limitPasswordChecks, asyncHandler(async (req, res) => {
     const Model = accountModel(req.auth.role);
-    if (req.body.email) {
-        const taken = await Model.exists({ email: req.body.email, _id: { $ne: req.auth.id } }).collation(CASE_INSENSITIVE);
+    const { currentPassword, ...changes } = req.body;
+    const update = { $set: changes };
+    const existing = changes.email && await Model.findById(req.auth.id).select('+password');
+    if (existing && (existing.email || '').toLowerCase() !== changes.email) {
+        // Password reset links go to this address, so whoever can change it owns
+        // the account. An unlocked phone or a stolen session must not be enough.
+        if (!currentPassword || !(await verifyPassword(existing, currentPassword))) {
+            const message = currentPassword ? 'Current password is incorrect' : 'Enter your current password to change your email';
+            throw badRequest(message, [{ path: 'currentPassword', message }]);
+        }
+        const taken = await Model.exists({ email: changes.email, _id: { $ne: req.auth.id } }).collation(CASE_INSENSITIVE);
         if (taken) throw conflict('An account with this email already exists', 'duplicate');
+        // Links already sent to the old address stop working.
+        update.$unset = { resetPasswordHash: 1, resetPasswordExpires: 1, emailVerifiedAt: 1, emailVerifyHash: 1, emailVerifyExpires: 1 };
+        await recordAudit(req, 'account.email_changed', req.auth.role, req.auth.id);
     }
-    const account = await Model.findByIdAndUpdate(req.auth.id, { $set: req.body }, { new: true, runValidators: true });
+    const account = await Model.findByIdAndUpdate(req.auth.id, update, { new: true, runValidators: true });
+    if (update.$unset && req.auth.role !== 'admin') await sendVerificationEmail(account, req.auth.role);
     res.json({ account: { ...account.toJSON(), role: req.auth.role } });
 }));
 
@@ -88,7 +105,8 @@ router.post('/notifications/:id/read', requireAuth(), validate({ params: idParam
 
 // ---------- Support tickets ----------
 
-const supportLimiter = limiter({ windowMs: 60 * 60 * 1000, limit: 10, message: 'You have opened several tickets recently. Our team will get back to you soon.' });
+// Per account, shared by the help form and the chat assistant.
+const supportLimiter = limiter({ windowMs: 60 * 60 * 1000, limit: 10, keyGenerator: req => `support:${req.auth?.id || req.ip}`, message: 'You have opened several tickets recently. Our team will get back to you soon.' });
 
 async function createTicket(auth, { subject, message, bookingId, source }) {
     if (bookingId) {
@@ -143,4 +161,4 @@ router.post('/feedback', requireAuth('customer', 'driver'), limiter({ windowMs: 
     res.status(201).json({ ok: true });
 }));
 
-module.exports = { router, createTicket };
+module.exports = { router, createTicket, supportLimiter };

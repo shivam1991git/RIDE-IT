@@ -12,7 +12,7 @@ import StarRounded from '@mui/icons-material/StarRounded';
 import TodayRounded from '@mui/icons-material/TodayRounded';
 import InboxRounded from '@mui/icons-material/InboxRounded';
 import EventAvailableRounded from '@mui/icons-material/EventAvailableRounded';
-import { CardSkeleton, EmptyState, RideExtras, RouteLine, StatCard, StatusChip } from '../../shared/components/ui';
+import { CardSkeleton, EmptyState, LoadError, RideExtras, RouteLine, StatCard, StatusChip } from '../../shared/components/ui';
 import BarChart, { lastNDays } from '../../shared/components/BarChart';
 import CarImage from '../../shared/components/vehicles/CarImage';
 import { get, patch, post } from '../../shared/api/apiClient';
@@ -162,6 +162,7 @@ export default function DriverDashboardPage() {
   });
 
   if (summary.isLoading) return <Container maxWidth="lg" sx={{ py: 6 }}><CardSkeleton rows={4} /></Container>;
+  if (!summary.data) return <Container maxWidth="lg" sx={{ py: 6 }}><LoadError error={summary.error} onRetry={summary.refetch} /></Container>;
   const stats = summary.data?.stats || {};
   const chart = lastNDays(summary.data?.daily || [], 7, 'earnings').map(d => ({ ...d, extra: `${d.row?.trips || 0} trips` }));
   const items = [...(requests.data?.rides || []), ...(requests.data?.rentals || [])];
@@ -217,6 +218,8 @@ export default function DriverDashboardPage() {
             <Stack spacing={1.5} sx={{ mb: 3 }}>
               {assignments.data.upcoming.map(booking => <AssignmentCard key={booking._id} booking={booking} onAcknowledge={b => acknowledge.mutate(b)} busy={acknowledge.isPending} />)}
             </Stack>
+          ) : assignments.isError ? (
+            <Box sx={{ mb: 3 }}><LoadError error={assignments.error} onRetry={assignments.refetch} /></Box>
           ) : (
             <Box sx={{ mb: 3 }}>
               <EmptyState icon={EventAvailableRounded} title="No trips assigned yet" body="When operations assigns you a trip it appears here, and you get a notification." />

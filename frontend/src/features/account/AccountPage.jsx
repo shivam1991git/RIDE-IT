@@ -6,6 +6,7 @@ import {
 } from '@mui/material';
 import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded';
 import { PageHeader } from '../../shared/components/ui';
+import VerifyEmailNotice from './VerifyEmailNotice';
 import PlaceSearch from '../../shared/components/map/PlaceSearch';
 import { PasswordField, rules } from '../auth/components/authFields';
 import { api, del, fieldErrors, patch, post } from '../../shared/api/apiClient';
@@ -28,9 +29,12 @@ function ProfileForm() {
   const toast = useToast();
   const [form, setForm] = useState({ fullName: account.fullName || '', email: account.email || '', phoneNumber: account.phoneNumber || '' });
   const [errors, setErrors] = useState({});
+  const [currentPassword, setCurrentPassword] = useState('');
+  // Password resets go to this address, so the API asks for the password before changing it.
+  const emailChanged = form.email.trim().toLowerCase() !== (account.email || '').toLowerCase();
   const save = useMutation({
-    mutationFn: () => patch('/me', form),
-    onSuccess: ({ account: updated }) => { setAccount(updated); setErrors({}); toast.success('Profile saved'); },
+    mutationFn: () => patch('/me', { ...form, ...(emailChanged && { currentPassword }) }),
+    onSuccess: ({ account: updated }) => { setAccount(updated); setErrors({}); setCurrentPassword(''); toast.success('Profile saved'); },
     onError: error => { setErrors(fieldErrors(error)); toast.error(error.message); },
   });
   const set = name => e => setForm({ ...form, [name]: e.target.value });
@@ -41,8 +45,11 @@ function ProfileForm() {
         <TextField label="Email" type="email" value={form.email} onChange={set('email')} error={Boolean(errors.email)} helperText={errors.email} />
         <TextField label="Mobile number" value={form.phoneNumber} onChange={set('phoneNumber')} error={Boolean(errors.phoneNumber)} helperText={errors.phoneNumber} />
       </Box>
+      {emailChanged && (
+        <TextField label="Current password" type="password" autoComplete="current-password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} error={Boolean(errors.currentPassword)} helperText={errors.currentPassword || 'Needed to change your email, because password resets are sent there'} />
+      )}
       <TextField label="Username" value={account.username} disabled helperText="Usernames cannot be changed" />
-      <Button type="submit" variant="contained" sx={{ alignSelf: 'flex-start' }} disabled={save.isPending}>Save changes</Button>
+      <Button type="submit" variant="contained" sx={{ alignSelf: 'flex-start' }} disabled={save.isPending || (emailChanged && !currentPassword)}>Save changes</Button>
     </Stack>
   );
 }
@@ -61,6 +68,7 @@ function SavedPlaces() {
   const remove = useMutation({
     mutationFn: id => del(`/me/places/${id}`),
     onSuccess: result => update(result.savedPlaces),
+    onError: error => toast.error(error.message),
   });
   return (
     <Stack spacing={2}>
@@ -96,6 +104,7 @@ function TrustedContact() {
   const remove = useMutation({
     mutationFn: () => del('/me/trusted-contact'),
     onSuccess: () => { setAccount({ ...account, trustedContact: undefined }); setForm({ name: '', phone: '' }); toast.success('Trusted contact removed'); },
+    onError: error => toast.error(error.message),
   });
   return (
     <Stack spacing={2} component="form" onSubmit={e => { e.preventDefault(); save.mutate(); }}>
@@ -124,7 +133,8 @@ function Security() {
   });
   const logoutAll = useMutation({
     mutationFn: () => post('/auth/logout-all'),
-    onSuccess: async () => { await logout(); navigate('/login'); },
+    onSuccess: async () => { if (await logout()) navigate('/login'); },
+    onError: err => toast.error(err.message),
   });
   return (
     <Stack spacing={2}>
@@ -133,7 +143,7 @@ function Security() {
       <PasswordField label="New password" value={form.newPassword} onChange={e => setForm({ ...form, newPassword: e.target.value })} />
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
         <Button variant="contained" disabled={!form.currentPassword || Boolean(rules.password(form.newPassword)) || change.isPending} onClick={() => change.mutate()}>Change password</Button>
-        <Button color="error" onClick={() => logoutAll.mutate()}>Sign out of all devices</Button>
+        <Button color="error" onClick={() => logoutAll.mutate()} disabled={logoutAll.isPending}>Sign out of all devices</Button>
       </Stack>
     </Stack>
   );
@@ -146,6 +156,7 @@ export default function AccountPage() {
     <Container maxWidth="md" sx={{ py: { xs: 4, md: 6 } }}>
       <PageHeader eyebrow="Account" title="Your account" subtitle="Manage your profile, saved places and security." />
       <Stack spacing={2.5}>
+        <VerifyEmailNotice />
         <Section title="Profile"><ProfileForm /></Section>
         {account.role === 'customer' && <Section title="Saved places" subtitle="Shown first when you search for a pickup or destination."><SavedPlaces /></Section>}
         {account.role === 'customer' && (

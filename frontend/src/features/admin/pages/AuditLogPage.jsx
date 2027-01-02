@@ -7,7 +7,7 @@ import { AdminHeader, DataTable } from '../components/adminShared';
 
 export default function AuditLogPage() {
   const [page, setPage] = useState(1);
-  const { data, isLoading } = useQuery({ queryKey: ['admin', 'audit', page], queryFn: () => get(`/admin/audit?page=${page}&limit=30`) });
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['admin', 'audit', page], queryFn: () => get(`/admin/audit?page=${page}&limit=30`) });
   const columns = [
     { key: 'createdAt', label: 'When', render: row => dateTime(row.createdAt) },
     { key: 'action', label: 'Action', render: row => <Chip size="small" variant="outlined" label={row.action} sx={{ fontFamily: 'ui-monospace, monospace' }} /> },
@@ -18,7 +18,7 @@ export default function AuditLogPage() {
   return (
     <>
       <AdminHeader title="Audit log" subtitle="Sign-ins, admin changes, bookings and payments. Kept for 180 days." />
-      <DataTable columns={columns} rows={data?.items || []} loading={isLoading} page={page} total={data?.total} limit={30} onPage={setPage} />
+      <DataTable columns={columns} rows={data?.items || []} loading={isLoading} error={error} onRetry={refetch} page={page} total={data?.total} limit={30} onPage={setPage} />
     </>
   );
 }

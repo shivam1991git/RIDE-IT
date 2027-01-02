@@ -7,15 +7,14 @@ const { SupportTicket } = require('../support/support-ticket.model');
 const { Admin, Driver, User } = require('../accounts/account.model');
 const { requireAuth } = require('../../core/middleware/auth.middleware');
 const { validate, limiter, idParams } = require('../../core/middleware/request.middleware');
-const rentals = require('../rentals/rental.service');
-const { transitionBooking } = require('./booking-lifecycle.service');
+const { cancelBooking } = require('./booking-cancellation.service');
 const { getBookingForViewer } = require('./booking-viewer.service');
 const { ensureShareToken, shareUrl } = require('../rides/trip-sharing.service');
 const { sendNotification, broadcastBookingUpdate } = require('../notifications/notification.service');
 const { recordAudit } = require('../audit/audit.service');
 const { emitToRoom } = require('../notifications/realtime.service');
 const v = require('../../core/validation');
-const { asyncHandler, badRequest, notFound, conflict, forbidden, paginate } = require('../../core/http');
+const { asyncHandler, notFound, conflict, forbidden, paginate } = require('../../core/http');
 
 const router = express.Router();
 const { z } = v;
@@ -99,7 +98,7 @@ router.get('/bookings', requireAuth('customer', 'driver'), validate({ query: lis
         Booking.find(filter)
             // Who declined a trip, and why, is internal to operations.
             .select('-assignment.declines')
-            .sort({ createdAt: -1 })
+            .sort({ createdAt: -1, _id: -1 })
             .skip(skip)
             .limit(limit)
             .populate('car', 'name image category registrationNumber')
@@ -126,29 +125,7 @@ router.post('/bookings/:id/cancel', requireAuth('customer', 'admin'), validate({
 }), asyncHandler(async (req, res) => {
     const isAdmin = req.auth.role === 'admin';
     if (isAdmin && !['super', 'operations'].includes(req.auth.adminRole)) throw forbidden('Your admin role does not allow this action');
-    const settings = await rentals.getSettings();
-    const booking = await transitionBooking(req.params.id, 'cancel', req.auth, {
-        guard: async current => {
-            if (current.type !== 'rental') return;
-            if (isAdmin && (!req.body.reason || req.body.reason.length < 3)) throw badRequest('Give a reason for cancelling; the customer will see it');
-            if (!isAdmin) {
-                if (!['pending_approval', 'pending_driver', 'confirmed'].includes(current.status) || current.start <= new Date()) {
-                    throw conflict('Your trip has already started or your chauffeur has arrived. Contact support to cancel.', 'too_late');
-                }
-            } else if (['arrived', 'in_progress'].includes(current.status) && !req.body.confirmActive) {
-                throw conflict('This trip is under way. Confirm that you really want to cancel an active trip.', 'confirm_required');
-            }
-        },
-        set: current => {
-            const cancellation = { by: req.auth.role, reason: req.body.reason, at: new Date() };
-            if (current.type === 'rental' && current.rentalType) {
-                const terms = rentals.getCancellationTerms(current, settings, { refundPercent: isAdmin ? (req.body.refundPercent ?? 100) : undefined });
-                Object.assign(cancellation, { refundPercent: terms.refundPercent, charge: terms.charge });
-            }
-            return { cancellation };
-        },
-        note: req.body.reason,
-    });
+    const booking = await cancelBooking(req.params.id, req.auth, req.body);
     if (booking.type === 'rental' && !isAdmin) {
         const { notifyOperations } = require('../rentals/rental.routes');
         await notifyOperations(booking, `${booking.reference || 'Booking'} cancelled by customer`, req.body.reason || 'No reason given');

@@ -75,7 +75,7 @@ function AccountMenu() {
         <Divider />
         <MenuItem onClick={() => { setAnchor(null); navigate(homeFor(account.role)); }}>Home</MenuItem>
         <MenuItem onClick={() => { setAnchor(null); navigate('/account'); }}>Account & settings</MenuItem>
-        <MenuItem onClick={async () => { setAnchor(null); await logout(); navigate('/'); }} sx={{ color: 'error.main' }}>Sign out</MenuItem>
+        <MenuItem onClick={async () => { setAnchor(null); if (await logout()) navigate('/'); }} sx={{ color: 'error.main' }}>Sign out</MenuItem>
       </Menu>
     </>
   );
@@ -166,7 +166,7 @@ function Header() {
         </List>
         <Divider sx={{ my: 1 }} />
         {account ? (
-          <Button startIcon={<LogoutRounded />} color="error" onClick={async () => { setOpen(false); await logout(); navigate('/'); }}>Sign out</Button>
+          <Button startIcon={<LogoutRounded />} color="error" onClick={async () => { setOpen(false); if (await logout()) navigate('/'); }}>Sign out</Button>
         ) : (
           <Stack spacing={1}>
             <Button component={RouterLink} to="/register" variant="contained" onClick={() => setOpen(false)}>Sign up</Button>

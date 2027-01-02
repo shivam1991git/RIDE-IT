@@ -55,7 +55,9 @@ async function refund(booking) {
         await stripe().refunds.create({ payment_intent: intentId }, { idempotencyKey: `refund-${booking._id}` });
         await Booking.updateOne({ _id: booking._id }, { $set: { 'payment.status': 'refunded' } });
     } catch (error) {
+        // Shown as "Refund due", so staff can see the customer is still owed money.
         console.error('Refund failed for booking', booking._id.toString(), error.message);
+        await Booking.updateOne({ _id: booking._id }, { $set: { 'payment.status': 'refund_pending' } });
     }
 }
 

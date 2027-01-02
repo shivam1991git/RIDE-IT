@@ -17,47 +17,68 @@ export function RealtimeProvider({ children }) {
 
   useEffect(() => {
     if (!account) return undefined;
-    let socket;
-    let cancelled = false;
+    let retryTimer;
+    let missedUpdates = false;
 
-    (async () => {
+    // Socket tokens live for a short time, so every connection asks for a new one.
+    const freshToken = async () => {
       try {
-        const { token } = await get('/auth/socket-token');
-        if (cancelled) return;
-        socket = io(import.meta.env.VITE_SOCKET_URL || window.location.origin, {
-          auth: { token },
-          transports: ['websocket', 'polling'],
-          reconnectionAttempts: 5,
-        });
-        socket.on('connect', () => setConnected(true));
-        socket.on('disconnect', () => setConnected(false));
-        socket.on('connect_error', () => setConnected(false));
-        socket.on('booking:update', ({ id }) => {
-          queryClient.invalidateQueries({ queryKey: ['booking', id] });
-          queryClient.invalidateQueries({ queryKey: ['bookings'] });
-          queryClient.invalidateQueries({ queryKey: ['driver'] });
-          queryClient.invalidateQueries({ queryKey: ['admin'] });
-        });
-        socket.on('ride:new', () => queryClient.invalidateQueries({ queryKey: ['driver', 'requests'] }));
-        socket.on('rental:new', () => queryClient.invalidateQueries({ queryKey: ['driver', 'requests'] }));
-        socket.on('support:new', () => queryClient.invalidateQueries({ queryKey: ['admin', 'support'] }));
-        socket.on('sos', ({ rider }) => {
-          queryClient.invalidateQueries({ queryKey: ['admin'] });
-          toast.error(`SOS from ${rider || 'a rider'} — open Support now`);
-        });
-        socket.on('notification', notification => {
-          queryClient.invalidateQueries({ queryKey: ['notifications'] });
-          toast.info(notification.title);
-        });
-      } catch {
-        setConnected(false);
+        return (await get('/auth/socket-token')).token;
+      } catch (error) {
+        if (![401, 403].includes(error.status)) return '';
+        // Renews an expired session, or signs out one that has ended.
+        await queryClient.invalidateQueries({ queryKey: ['me'] });
+        return get('/auth/socket-token').then(({ token }) => token).catch(() => '');
       }
-    })();
+    };
+    const socket = io(import.meta.env.VITE_SOCKET_URL || window.location.origin, {
+      auth: callback => { freshToken().then(token => callback({ token })); },
+      transports: ['websocket', 'polling'],
+      reconnectionDelayMax: 30000,
+    });
+    // Socket.IO retries a lost connection by itself, but not one the server closed or refused.
+    const retryIn = ms => {
+      clearTimeout(retryTimer);
+      if (!socket.active) retryTimer = setTimeout(() => socket.connect(), ms);
+    };
+    socket.on('connect', () => {
+      setConnected(true);
+      if (missedUpdates) ['booking', 'bookings', 'driver', 'admin', 'notifications'].forEach(key => queryClient.invalidateQueries({ queryKey: [key] }));
+      missedUpdates = false;
+    });
+    socket.on('disconnect', () => {
+      setConnected(false);
+      missedUpdates = true;
+      retryIn(2000);
+    });
+    socket.on('connect_error', () => {
+      setConnected(false);
+      retryIn(20000);
+    });
+    socket.on('booking:update', ({ id }) => {
+      queryClient.invalidateQueries({ queryKey: ['booking', id] });
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['driver'] });
+      queryClient.invalidateQueries({ queryKey: ['admin'] });
+    });
+    socket.on('ride:new', () => queryClient.invalidateQueries({ queryKey: ['driver', 'requests'] }));
+    socket.on('rental:new', () => queryClient.invalidateQueries({ queryKey: ['driver', 'requests'] }));
+    socket.on('support:new', () => queryClient.invalidateQueries({ queryKey: ['admin', 'support'] }));
+    socket.on('sos', ({ rider }) => {
+      queryClient.invalidateQueries({ queryKey: ['admin'] });
+      toast.error(`SOS from ${rider || 'a rider'} — open Support now`);
+    });
+    socket.on('notification', notification => {
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      toast.info(notification.title);
+    });
 
     return () => {
-      cancelled = true;
+      // Listeners go first, or our own disconnect would schedule a reconnect.
+      socket.off();
+      clearTimeout(retryTimer);
+      socket.disconnect();
       setConnected(false);
-      socket?.disconnect();
     };
   }, [account?._id, account?.role]); // eslint-disable-line react-hooks/exhaustive-deps
 

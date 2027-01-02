@@ -4,6 +4,7 @@ const { sendNotification, broadcastBookingUpdate } = require('../notifications/n
 const { recordAudit } = require('../audit/audit.service');
 const payments = require('../payments/stripe.service');
 const promos = require('../rides/promo.service');
+const { withLock, moneyLock } = require('../../core/lock');
 const { HttpError, notFound, forbidden, conflict } = require('../../core/http');
 
 // action -> allowed source statuses, target status, and who may perform it.
@@ -71,11 +72,20 @@ function ownershipFilter(booking, auth, action) {
     throw forbidden();
 }
 
+// These settle the money (cancellation charge, final bill), so no payment may be
+// recorded between reading what was paid and saving the result.
+const MONEY_ACTIONS = ['cancel', 'reject', 'complete'];
+
 /**
  * Applies a lifecycle action atomically. The update is guarded by the status
  * the caller observed, so concurrent actions cannot both succeed.
  */
-async function transitionBooking(bookingId, action, auth, options = {}) {
+async function transitionBooking(bookingId, action, auth, options) {
+    if (!MONEY_ACTIONS.includes(action)) return applyTransition(bookingId, action, auth, options);
+    return withLock(moneyLock(bookingId), () => applyTransition(bookingId, action, auth, options));
+}
+
+async function applyTransition(bookingId, action, auth, options = {}) {
     const booking = await Booking.findById(bookingId).select('+pin');
     if (!booking) throw notFound('Booking not found');
 

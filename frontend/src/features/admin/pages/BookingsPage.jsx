@@ -8,13 +8,14 @@ import {
 } from '@mui/material';
 import CloseRounded from '@mui/icons-material/CloseRounded';
 import SearchRounded from '@mui/icons-material/SearchRounded';
-import { FareBreakdown, RouteLine, StatusChip, TimeSuggestions } from '../../../shared/components/ui';
-import { get, post } from '../../../shared/api/apiClient';
+import { FareBreakdown, LoadError, RouteLine, StatusChip, TimeSuggestions } from '../../../shared/components/ui';
+import { get, newRequestId, post } from '../../../shared/api/apiClient';
 import { useAppConfig } from '../../../shared/api/useAppConfig';
 import { dateTime, fromLocalInput, money, PAYMENT_STATUS, RENTAL_TYPES, rentalRoute, STATUS, toLocalInput, VEHICLE_CLASSES } from '../../../shared/utils/format';
 import { useToast } from '../../../app/providers/ToastProvider';
 import { AdminHeader, DataTable, useAdminRole } from '../components/adminShared';
 import { TripIssues } from '../components/TripGuard';
+import GroupPanel from '../components/GroupPanel';
 
 const VIEWS = [
   ['', 'All'],
@@ -191,8 +192,9 @@ function CompletePanel({ booking }) {
 function Payments({ booking, payments, canOperate }) {
   const action = useAction(booking._id);
   const p = booking.payment || {};
-  const [form, setForm] = useState({ kind: p.refundDue > 0 ? 'refund' : 'payment', amount: '', method: 'upi', reference: '' });
-  useEffect(() => setForm(f => ({ ...f, kind: p.refundDue > 0 ? 'refund' : 'payment' })), [p.refundDue]);
+  const [form, setForm] = useState({ kind: p.refundDue > 0 ? 'refund' : 'payment', amount: '', method: 'upi', reference: '', requestId: newRequestId() });
+  const change = patch => setForm(f => ({ ...f, ...patch, requestId: newRequestId() }));
+  useEffect(() => change({ kind: p.refundDue > 0 ? 'refund' : 'payment' }), [p.refundDue]);
   const closed = ['cancelled', 'rejected'].includes(booking.status);
   const net = (p.paid || 0) - (p.refunded || 0);
   return (
@@ -213,18 +215,18 @@ function Payments({ booking, payments, canOperate }) {
       {canOperate && booking.rentalType && (
         <>
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: '140px 1fr 100px' }, gap: 1 }}>
-            <TextField select size="small" label="Type" value={form.kind} onChange={e => setForm({ ...form, kind: e.target.value })}>
+            <TextField select size="small" label="Type" value={form.kind} onChange={e => change({ kind: e.target.value })}>
               <MenuItem value="payment" disabled={closed}>Payment</MenuItem>
               <MenuItem value="refund" disabled={net <= 0}>Refund</MenuItem>
             </TextField>
-            <TextField size="small" type="number" label="Amount ₹" value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} />
-            <TextField select size="small" label="Via" value={form.method} onChange={e => setForm({ ...form, method: e.target.value })}>
+            <TextField size="small" type="number" label="Amount ₹" value={form.amount} onChange={e => change({ amount: e.target.value })} />
+            <TextField select size="small" label="Via" value={form.method} onChange={e => change({ method: e.target.value })}>
               <MenuItem value="upi">UPI</MenuItem><MenuItem value="cash">Cash</MenuItem><MenuItem value="bank">Bank</MenuItem>
             </TextField>
           </Box>
-          <TextField size="small" label="UPI / bank reference (optional)" value={form.reference} onChange={e => setForm({ ...form, reference: e.target.value })} />
+          <TextField size="small" label="UPI / bank reference (optional)" value={form.reference} onChange={e => change({ reference: e.target.value })} />
           <Button variant="outlined" disabled={!(Number(form.amount) >= 1) || action.isPending}
-            onClick={() => action.mutate({ path: 'payments', body: { kind: form.kind, amount: Math.round(Number(form.amount)), method: form.method, reference: form.reference || undefined }, message: form.kind === 'refund' ? 'Refund recorded' : 'Payment recorded' }, { onSuccess: () => setForm({ ...form, amount: '', reference: '' }) })}>
+            onClick={() => action.mutate({ path: 'payments', body: { kind: form.kind, amount: Math.round(Number(form.amount)), method: form.method, reference: form.reference || undefined, requestId: form.requestId }, message: form.kind === 'refund' ? 'Refund recorded' : 'Payment recorded' }, { onSuccess: () => change({ amount: '', reference: '' }) })}>
             Record {form.kind}
           </Button>
         </>
@@ -233,9 +235,9 @@ function Payments({ booking, payments, canOperate }) {
   );
 }
 
-function Details({ id, onClose }) {
+function Details({ id, onClose, onOpen }) {
   const { canOperate } = useAdminRole();
-  const { data } = useQuery({ queryKey: ['admin-booking', id], queryFn: () => get(`/admin/bookings/${id}`), enabled: Boolean(id) });
+  const { data, error, refetch } = useQuery({ queryKey: ['admin-booking', id], queryFn: () => get(`/admin/bookings/${id}`), enabled: Boolean(id) });
   const booking = data?.booking;
   const changeable = booking && ['pending_approval', 'pending_driver', 'confirmed'].includes(booking.status) && booking.rentalType;
   const candidates = useQuery({
@@ -252,7 +254,7 @@ function Details({ id, onClose }) {
         <Typography variant="h5">{booking?.reference || 'Booking'}</Typography>
         <IconButton onClick={onClose} aria-label="Close details"><CloseRounded /></IconButton>
       </Stack>
-      {!booking ? <Typography color="text.secondary">Loading…</Typography> : (
+      {!booking && error ? <LoadError error={error} onRetry={refetch} /> : !booking ? <Typography color="text.secondary">Loading…</Typography> : (
         <Stack spacing={2}>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}>
             <StatusChip status={booking.status} />
@@ -260,6 +262,7 @@ function Details({ id, onClose }) {
             <Typography variant="body2" color="text.secondary">{booking.type === 'rental' ? (RENTAL_TYPES[booking.rentalType] || 'Rental') : `Ride · ${booking.category}`}</Typography>
           </Stack>
           <TripIssues bookingId={booking._id} />
+          {booking.group && <GroupPanel key={booking._id} booking={booking} canOperate={canOperate} onOpen={onOpen} />}
           {booking.status === 'rejected' && <Alert severity="error">Rejected: {booking.rejection?.reason}</Alert>}
           {booking.cancellation?.at && <Alert severity="info">Cancelled by {booking.cancellation.by}{booking.cancellation.reason ? `: ${booking.cancellation.reason}` : ''}{booking.cancellation.refundPercent !== undefined ? ` · refund ${booking.cancellation.refundPercent}% · charge ${money(booking.cancellation.charge || 0)}` : ''}</Alert>}
           {booking.assignment?.declines?.length > 0 && <Alert severity="warning">Declined by {booking.assignment.declines.length} chauffeur(s): {booking.assignment.declines.map(d => d.reason).join('; ')}</Alert>}
@@ -268,7 +271,7 @@ function Details({ id, onClose }) {
             {booking.type === 'ride' ? <RouteLine pickup={booking.pickup} drop={booking.drop} /> : <Field label="Route">{rentalRoute(booking)}</Field>}
             {booking.type === 'rental' && <Field label="Pickup">{dateTime(booking.start)}</Field>}
             {booking.type === 'rental' && <Field label={booking.rentalType === 'outstation_round' ? 'Return' : 'Until'}>{dateTime(booking.end)}</Field>}
-            <Field label="Customer">{booking.user?.fullName} · {booking.user?.phoneNumber}</Field>
+            <Field label="Customer">{booking.user?.fullName} · {booking.user?.phoneNumber}{booking.user && !booking.user.emailVerifiedAt ? ' · email not confirmed' : ''}</Field>
             {booking.car && <Field label="Car">{booking.car.name} · {booking.car.registrationNumber || '—'}</Field>}
             <Field label="Chauffeur">{booking.driver ? `${booking.driver.fullName} · ${booking.driver.phoneNumber}` : <Chip size="small" color="warning" label="Not assigned" />}</Field>
             {booking.driver && booking.status === 'confirmed' && <Field label="Acknowledged">{booking.assignment?.acknowledgedAt ? dateTime(booking.assignment.acknowledgedAt) : <Chip size="small" color="warning" label="Not yet" />}</Field>}
@@ -286,9 +289,9 @@ function Details({ id, onClose }) {
 
           {canOperate && booking.rentalType && ['pending_approval', 'pending_driver'].includes(booking.status) && <ApprovePanel key={booking.updatedAt} booking={booking} candidates={candidates.data} />}
           {canOperate && booking.rentalType && booking.status === 'confirmed' && <ChangePanel key={booking.updatedAt} booking={booking} candidates={candidates.data} />}
-          {canOperate && booking.rentalType && booking.status === 'in_progress' && <CompletePanel booking={booking} />}
+          {canOperate && booking.rentalType && booking.status === 'in_progress' && <CompletePanel key={booking._id} booking={booking} />}
 
-          {booking.type === 'rental' && <Payments booking={booking} payments={data.payments} canOperate={canOperate} />}
+          {booking.type === 'rental' && <Payments key={booking._id} booking={booking} payments={data.payments} canOperate={canOperate} />}
           {canOperate && booking.type === 'rental' && ['pending_approval', 'pending_driver', 'confirmed', 'arrived', 'in_progress'].includes(booking.status) && <CancelPanel key={booking.status} booking={booking} />}
           {canOperate && booking.type === 'ride' && ['requested', 'accepted', 'arrived', 'scheduled'].includes(booking.status) && (
             <Button color="error" variant="outlined" onClick={() => rideAction.mutate({ path: `/bookings/${booking._id}/cancel`, body: { reason: 'Cancelled by support' } })}>Cancel ride</Button>
@@ -327,10 +330,10 @@ export default function BookingsPage() {
   }, [q]);
 
   const query = new URLSearchParams({ page, limit: 20, ...(view && { view }), ...(search && { q: search }), ...(filters.status && { status: filters.status }), ...(filters.type && { type: filters.type }) });
-  const { data, isLoading } = useQuery({ queryKey: ['admin', 'bookings', query.toString()], queryFn: () => get(`/admin/bookings?${query}`), refetchInterval: 60000 });
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['admin', 'bookings', query.toString()], queryFn: () => get(`/admin/bookings?${query}`), refetchInterval: 60000 });
 
   const columns = [
-    { key: 'ref', label: 'Booking', render: row => <Box><Typography variant="body2" sx={{ fontWeight: 700 }}>{row.reference || '—'}</Typography><Typography variant="caption" color="text.secondary">{row.type === 'ride' ? `Ride · ${row.category}` : RENTAL_TYPES[row.rentalType] || 'Rental'}</Typography></Box> },
+    { key: 'ref', label: 'Booking', render: row => <Box><Typography variant="body2" sx={{ fontWeight: 700 }}>{row.reference || '—'}</Typography><Typography variant="caption" color="text.secondary">{row.type === 'ride' ? `Ride · ${row.category}` : RENTAL_TYPES[row.rentalType] || 'Rental'}{row.group ? ` · ${row.group.size} cars` : ''}</Typography></Box> },
     { key: 'start', label: 'Pickup', render: row => (row.start ? dateTime(row.start) : dateTime(row.createdAt)) },
     { key: 'user', label: 'Customer', render: row => <Box><Typography variant="body2">{row.user?.fullName}</Typography><Typography variant="caption" color="text.secondary">{row.user?.phoneNumber}</Typography></Box> },
     { key: 'car', label: 'Car', render: row => (row.car ? <Box><Typography variant="body2" noWrap>{row.car.name}</Typography><Typography variant="caption" color="text.secondary">{row.car.registrationNumber}</Typography></Box> : '—') },
@@ -360,8 +363,8 @@ export default function BookingsPage() {
           {Object.entries(STATUS).map(([key, meta]) => <MenuItem key={key} value={key}>{meta.label}</MenuItem>)}
         </TextField>
       </Stack>
-      <DataTable columns={columns} rows={data?.items || []} loading={isLoading} page={page} total={data?.total} onPage={setPage} empty={view ? 'Nothing here. All caught up!' : 'No bookings match these filters.'} />
-      <Details id={selected} onClose={() => setSelected(null)} />
+      <DataTable columns={columns} rows={data?.items || []} loading={isLoading} error={error} onRetry={refetch} page={page} total={data?.total} onPage={setPage} empty={view ? 'Nothing here. All caught up!' : 'No bookings match these filters.'} />
+      <Details id={selected} onClose={() => setSelected(null)} onOpen={setSelected} />
     </>
   );
 }

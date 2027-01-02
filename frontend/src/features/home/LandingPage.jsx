@@ -20,7 +20,7 @@ import SyncAltRounded from '@mui/icons-material/SyncAltRounded';
 import PlaceSearch from '../../shared/components/map/PlaceSearch';
 import HeroVisual from './hero/HeroVisual';
 import { useRentalOptions } from '../../shared/api/useAppConfig';
-import { money, toHourInput } from '../../shared/utils/format';
+import { cancellationText, money, toHourInput } from '../../shared/utils/format';
 import { useAuth } from '../../app/providers/AuthProvider';
 
 const reveal = {
@@ -45,10 +45,10 @@ const SAFETY = [
   { icon: SupportAgentRounded, title: 'Real people on call', body: 'Our operations team confirms every booking and is on hand if anything changes on the day.' },
 ];
 
-const FAQ = [
+const faq = policy => [
   ['How does booking work?', 'Choose your trip type, pickup and time, then pick a car and see the full price. Send the request; our team confirms the car and assigns a verified chauffeur, and you are notified with their details.'],
   ['What is included in the price?', 'The car, fuel, the chauffeur and GST, up to the hours and kilometres of your package. Outstation trips include the driver allowance and night charges. Tolls, parking and interstate taxes are paid at actuals.'],
-  ['Can I cancel or change my booking?', 'Yes, from your booking page. Cancelling before we confirm is always free. After confirmation: full refund more than 24 h before pickup, 50% between 6 and 24 h, none under 6 h. You can also change the pickup time if the car and chauffeur are free.'],
+  ['Can I cancel or change my booking?', `Yes, from your booking page. Cancelling before we confirm is always free. ${cancellationText(policy)} You can also change the pickup time if the car and chauffeur are free.`],
   ['How do I pay?', 'By UPI or cash. Pay an advance after we confirm, or pay your chauffeur at the end. Your booking always shows what is paid and due, and you can download an invoice.'],
   ['Can I drive the car myself?', 'Not yet. Every RIDE-IT car comes with a verified chauffeur.'],
 ];
@@ -239,7 +239,7 @@ export default function LandingPage() {
           <Box>
             <Typography variant="overline" color="primary">FAQ</Typography>
             <Typography variant="h3" sx={{ mb: 3 }}>Good to know</Typography>
-            {FAQ.map(([question, answer]) => (
+            {faq(options?.policy?.cancellation).map(([question, answer]) => (
               <Accordion key={question} disableGutters elevation={0} sx={{ bgcolor: 'transparent', borderBottom: 1, borderColor: 'divider', '&::before': { display: 'none' } }}>
                 <AccordionSummary expandIcon={<ExpandMoreRounded />}><Typography sx={{ fontWeight: 600 }}>{question}</Typography></AccordionSummary>
                 <AccordionDetails><Typography color="text.secondary">{answer}</Typography></AccordionDetails>

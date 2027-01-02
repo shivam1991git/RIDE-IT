@@ -49,7 +49,7 @@ export default function SupportTicketsPage() {
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState(null);
   const params = new URLSearchParams({ page, limit: 20, ...(status && { status }) });
-  const { data, isLoading } = useQuery({ queryKey: ['admin', 'support', params.toString()], queryFn: () => get(`/admin/support?${params}`) });
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['admin', 'support', params.toString()], queryFn: () => get(`/admin/support?${params}`) });
   const columns = [
     { key: 'createdAt', label: 'Opened', render: row => relativeTime(row.createdAt) },
     {
@@ -78,7 +78,7 @@ export default function SupportTicketsPage() {
           </TextField>
         )}
       />
-      <DataTable columns={columns} rows={data?.items || []} loading={isLoading} page={page} total={data?.total} onPage={setPage} empty="No tickets here." />
+      <DataTable columns={columns} rows={data?.items || []} loading={isLoading} error={error} onRetry={refetch} page={page} total={data?.total} onPage={setPage} empty="No tickets here." />
       <Reply ticket={selected} onClose={() => setSelected(null)} />
     </>
   );

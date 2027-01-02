@@ -73,6 +73,15 @@ const bookingSchema = new mongoose.Schema({
 
     // Human-friendly booking reference, e.g. BK1042.
     reference: { type: String },
+    // Cars requested together (a group trip). Every car is a full booking with its
+    // own chauffeur, PIN, bill and payments; this only ties them together.
+    group: {
+        id: mongoose.Schema.Types.ObjectId,
+        // The shared part of the references: BK1050 for BK1050-1, BK1050-2...
+        reference: String,
+        size: Number,
+        position: Number,
+    },
     rentalType: { type: String, enum: RENTAL_TYPES },
     packageKey: String,
     airportDirection: { type: String, enum: ['to_airport', 'from_airport'] },
@@ -197,6 +206,8 @@ bookingSchema.index({ type: 1, status: 1, category: 1, createdAt: 1 });
 bookingSchema.index({ status: 1, scheduledFor: 1 }, { partialFilterExpression: { status: 'scheduled' }, name: 'scheduled_dispatch' });
 bookingSchema.index({ reference: 1 }, { unique: true, partialFilterExpression: { reference: { $type: 'string' } }, name: 'unique_reference' });
 bookingSchema.index({ type: 1, start: 1 });
+// Also stops one group request from being saved twice.
+bookingSchema.index({ 'group.id': 1, 'group.position': 1 }, { unique: true, partialFilterExpression: { 'group.id': { $exists: true } }, name: 'unique_group_position' });
 bookingSchema.index({ shareToken: 1 },{ unique: true, partialFilterExpression: { shareToken: { $type: 'string' } }, name: 'share_token' });
 bookingSchema.index({ user: 1 }, { unique: true, partialFilterExpression: { activeCustomer: true }, name: 'one_active_ride_per_customer' });
 bookingSchema.index({ driver: 1 }, { unique: true, partialFilterExpression: { activeDriver: true }, name: 'one_active_job_per_driver' });

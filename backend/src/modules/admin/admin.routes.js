@@ -24,6 +24,7 @@ const { disconnectAccount } = require('../notifications/realtime.service');
 const { recordAudit } = require('../audit/audit.service');
 const { getBookingForViewer } = require('../bookings/booking-viewer.service');
 const { reschedule } = require('../rentals/rental.routes');
+const groups = require('../rentals/rental-group.service');
 const v = require('../../core/validation');
 const { asyncHandler, notFound, conflict, badRequest, paginate, escapeRegex } = require('../../core/http');
 
@@ -425,7 +426,7 @@ router.get('/bookings', SUPPORT, validate({ query: listQuery }), asyncHandler(as
         filter.$or = [{ reference: pattern }, { user: { $in: users.map(user => user._id) } }];
     }
     // Upcoming work is easiest to scan by pickup time; everything else newest first.
-    const sort = ['pending', 'needs_driver', 'unacknowledged', 'today', 'upcoming'].includes(view) ? { start: 1 } : { createdAt: -1 };
+    const sort = ['pending', 'needs_driver', 'unacknowledged', 'today', 'upcoming'].includes(view) ? { start: 1, _id: 1 } : { createdAt: -1, _id: -1 };
     const [items, total] = await Promise.all([
         Booking.find(filter).sort(sort).skip(skip).limit(limit)
             .populate('user', 'fullName phoneNumber email')
@@ -507,12 +508,56 @@ router.post('/bookings/:id/payments', OPERATE, validate({
         method: z.enum(['cash', 'upi', 'bank']),
         reference: optionalText(60),
         note: optionalText(200),
+        requestId: z.string().regex(/^[a-f\d]{24}$/i, 'Invalid request id').optional(),
     }),
 }), asyncHandler(async (req, res) => {
     const me = await Admin.findById(req.auth.id).select('fullName').lean();
     await ops.recordPayment(req.params.id, req.auth, req.body, me?.fullName);
     const booking = await Booking.findById(req.params.id);
     await respond(req, res, booking, `payment_${req.body.kind}`, { amount: req.body.amount, method: req.body.method });
+}));
+
+// ---------- Group bookings (several cars in one request) ----------
+// Cars are approved, assigned and completed one by one with the routes above.
+
+router.get('/groups/:id', SUPPORT, validate({ params: idParams }), asyncHandler(async (req, res) => {
+    res.json(await groups.getGroupForViewer(req.params.id, req.auth));
+}));
+
+router.post('/groups/:id/payments', OPERATE, validate({
+    params: idParams,
+    body: z.object({
+        kind: z.enum(['payment', 'refund']),
+        amount: z.number({ error: 'Enter an amount' }).int('Use whole rupees').min(1, 'Amount must be at least ₹1').max(500000),
+        method: z.enum(['cash', 'upi', 'bank']),
+        reference: optionalText(60),
+        note: optionalText(200),
+        requestId: objectIdString('request id'),
+    }),
+}), asyncHandler(async (req, res) => {
+    const me = await Admin.findById(req.auth.id).select('fullName').lean();
+    await groups.recordGroupPayment(req.params.id, req.auth, req.body, me?.fullName);
+    const view = await groups.getGroupForViewer(req.params.id, req.auth);
+    await recordAudit(req, `booking.group_${req.body.kind}`, 'booking', view.bookings[0]._id, { group: view.group.reference, amount: req.body.amount, method: req.body.method });
+    res.json(view);
+}));
+
+router.post('/groups/:id/cancel', OPERATE, validate({
+    params: idParams,
+    body: z.object({ reason: v.trimmed(3, 300, 'Reason'), refundPercent: z.number().int().min(0).max(100).default(100) }),
+}), asyncHandler(async (req, res) => {
+    const result = await groups.cancelGroup(req.params.id, req.auth, req.body);
+    res.json({ ...result, ...(await groups.getGroupForViewer(req.params.id, req.auth)) });
+}));
+
+router.post('/groups/:id/reschedule', OPERATE, validate({
+    params: idParams,
+    body: z.object({ start: v.isoDate('New pickup time') }),
+}), asyncHandler(async (req, res) => {
+    await groups.rescheduleGroup(req.params.id, req.body.start, req.auth, await rentals.getSettings());
+    const view = await groups.getGroupForViewer(req.params.id, req.auth);
+    await recordAudit(req, 'booking.reschedule_group', 'booking', view.bookings[0]._id, { group: view.group.reference, start: req.body.start });
+    res.json(view);
 }));
 
 // Admin override when the driver cannot close the trip from the app.

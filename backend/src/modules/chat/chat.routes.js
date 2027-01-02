@@ -2,7 +2,7 @@ const express = require('express');
 const { optionalAuth } = require('../../core/middleware/auth.middleware');
 const { validate, limiter } = require('../../core/middleware/request.middleware');
 const chat = require('./chat.service');
-const { createTicket } = require('../accounts/account.routes');
+const { createTicket, supportLimiter } = require('../accounts/account.routes');
 const v = require('../../core/validation');
 const { asyncHandler, unauthorized, forbidden } = require('../../core/http');
 
@@ -29,7 +29,7 @@ router.post('/chat', chatLimiter, optionalAuth, validate({
     res.json(await chat.reply({ messages: req.body.messages, auth: req.auth }));
 }));
 
-router.post('/chat/ticket', chatLimiter, optionalAuth, validate({
+router.post('/chat/ticket', chatLimiter, optionalAuth, supportLimiter, validate({
     body: z.object({ message: v.trimmed(10, 2000, 'Message') }),
 }), asyncHandler(async (req, res) => {
     if (!req.auth) throw unauthorized('Sign in so our team can reply to you');

@@ -90,4 +90,13 @@ function limiter({ windowMs, limit, keyGenerator, message }) {
     });
 }
 
-module.exports = { validate, objectId, idParams, errorHandler, notFoundHandler, originGuard, limiter };
+// For signed-in requests that ask for the current password, so a borrowed
+// session cannot be used to guess it.
+const passwordCheckLimiter = limiter({
+    windowMs: 15 * 60 * 1000,
+    limit: 8,
+    keyGenerator: req => `password:${req.auth.role}:${req.auth.id}`,
+    message: 'Too many attempts. Try again in 15 minutes.',
+});
+
+module.exports = { passwordCheckLimiter, validate, objectId, idParams, errorHandler, notFoundHandler, originGuard, limiter };

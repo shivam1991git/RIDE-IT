@@ -13,6 +13,21 @@ import { ToastProvider } from './app/providers/ToastProvider';
 import { AuthProvider } from './app/providers/AuthProvider';
 import { RealtimeProvider } from './app/providers/RealtimeProvider';
 import App from './app/App';
+import ErrorBoundary from './app/ErrorBoundary';
+
+// After a new deploy, a tab that was already open asks for page files that no
+// longer exist. Reload once to pick up the new version; the time stamp stops a
+// reload loop when the file is really missing.
+window.addEventListener('vite:preloadError', event => {
+  try {
+    if (!navigator.onLine || Date.now() - Number(sessionStorage.getItem('rid-reloaded-at')) < 60000) return;
+    sessionStorage.setItem('rid-reloaded-at', Date.now());
+  } catch {
+    return;
+  }
+  event.preventDefault();
+  window.location.reload();
+});
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -30,13 +45,15 @@ ReactDOM.createRoot(document.getElementById('root')).render(
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
           <MotionConfig reducedMotion="user">
-            <ToastProvider>
-              <AuthProvider>
-                <RealtimeProvider>
-                  <App />
-                </RealtimeProvider>
-              </AuthProvider>
-            </ToastProvider>
+            <ErrorBoundary>
+              <ToastProvider>
+                <AuthProvider>
+                  <RealtimeProvider>
+                    <App />
+                  </RealtimeProvider>
+                </AuthProvider>
+              </ToastProvider>
+            </ErrorBoundary>
           </MotionConfig>
         </BrowserRouter>
       </QueryClientProvider>

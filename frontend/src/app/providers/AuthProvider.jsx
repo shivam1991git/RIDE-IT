@@ -1,18 +1,22 @@
 import { createContext, useCallback, useContext, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, useLocation } from 'react-router-dom';
-import { Box, CircularProgress } from '@mui/material';
+import { Box, CircularProgress, Container } from '@mui/material';
 import { get, post } from '../../shared/api/apiClient';
+import { LoadError } from '../../shared/components/ui';
+import { useToast } from './ToastProvider';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const queryClient = useQueryClient();
-  const { data, isLoading } = useQuery({
+  const toast = useToast();
+  const { data, isPending, isFetching, error, refetch } = useQuery({
     queryKey: ['me'],
     queryFn: async () => (await get('/auth/session')).account,
     staleTime: 5 * 60 * 1000,
-    retry: false,
+    // No answer is not the same as "signed out": keep asking while the API wakes up.
+    retry: (count, err) => count < 5 && (!err.status || err.status >= 500),
   });
 
   // Drop cached data from the previous session, but keep the ['me'] query that
@@ -42,20 +46,29 @@ export function AuthProvider({ children }) {
   }, [resetOtherQueries, setAccount]);
 
   const logout = useCallback(async () => {
-    await post('/auth/logout').catch(() => {});
+    try {
+      await post('/auth/logout');
+    } catch {
+      // Only the server can remove the session cookie, so do not pretend.
+      toast.error('We could not sign you out. Check your connection and try again.');
+      return false;
+    }
     resetOtherQueries();
     setAccount(null);
-  }, [resetOtherQueries, setAccount]);
+    return true;
+  }, [resetOtherQueries, setAccount, toast]);
 
   const value = useMemo(() => ({
     account: data || null,
     role: data?.role || null,
-    loading: isLoading,
+    loading: isPending || (isFetching && data === undefined),
+    unreachable: data === undefined ? error : null,
+    retrySession: refetch,
     login,
     register,
     logout,
     setAccount,
-  }), [data, isLoading, login, register, logout, setAccount]);
+  }), [data, isPending, isFetching, error, refetch, login, register, logout, setAccount]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
@@ -65,7 +78,7 @@ export const useAuth = () => useContext(AuthContext);
 export const homeFor = role => ({ customer: '/rentals', driver: '/driver', admin: '/admin' }[role] || '/');
 
 export function RequireRole({ roles, children }) {
-  const { account, loading } = useAuth();
+  const { account, loading, unreachable, retrySession } = useAuth();
   const location = useLocation();
   if (loading) {
     return (
@@ -73,6 +86,9 @@ export function RequireRole({ roles, children }) {
         <CircularProgress aria-label="Loading your account" />
       </Box>
     );
+  }
+  if (unreachable) {
+    return <Container maxWidth="sm" sx={{ py: 8 }}><LoadError error={unreachable} onRetry={retrySession} /></Container>;
   }
   if (!account) {
     const loginPath = roles.length === 1 && roles[0] === 'admin' ? '/admin/login' : '/login';
