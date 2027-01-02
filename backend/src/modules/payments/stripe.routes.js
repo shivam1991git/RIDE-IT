@@ -9,13 +9,23 @@ const { asyncHandler, notFound, badRequest, conflict } = require('../../core/htt
 
 const router = express.Router();
 
+// Stripe says this exact fare, in rupees, has been paid.
+const paysFor = (intent, booking) => intent.amount === Math.round(booking.totalAmount * 100) && intent.currency === 'inr';
+
 async function markPaid(bookingId, intentId) {
+    // Only an unpaid booking can become paid. Stripe may repeat an event, and a
+    // repeat must not turn a refunded payment back into a paid one.
     const booking = await Booking.findOneAndUpdate(
-        { _id: bookingId, 'payment.stripePaymentIntentId': intentId, 'payment.status': { $ne: 'paid' } },
+        { _id: bookingId, 'payment.stripePaymentIntentId': intentId, 'payment.status': { $in: ['unpaid', 'pending', 'failed'] } },
         { $set: { 'payment.status': 'paid', 'payment.paidAt': new Date() } },
         { new: true },
     );
-    if (booking) {
+    if (booking && ['cancelled', 'expired'].includes(booking.status)) {
+        // The money arrived after the trip was called off: send it back.
+        await payments.refund(booking);
+        await sendNotification({ recipient: booking.user, role: 'customer', type: 'payment.refund', title: 'Payment refunded', body: `Your ride was already ${booking.status}, so we are returning your ₹${booking.totalAmount}.`, booking });
+        broadcastBookingUpdate(booking);
+    } else if (booking) {
         await sendNotification({ recipient: booking.user, role: 'customer', type: 'payment.paid', title: 'Payment received', body: `₹${booking.totalAmount} paid by card.`, booking });
         broadcastBookingUpdate(booking);
     }
@@ -30,7 +40,7 @@ router.post('/payments/bookings/:id/intent', requireAuth('customer'), validate({
     const booking = await Booking.findOne({ _id: req.params.id, user: req.auth.id }).select('+payment.stripePaymentIntentId');
     if (!booking) throw notFound('Booking not found');
     if (booking.payment.method !== 'card') throw badRequest('This booking is set to cash payment');
-    if (booking.payment.status === 'paid') throw conflict('This booking is already paid', 'already_paid');
+    if (['paid', 'refunded', 'refund_pending'].includes(booking.payment.status)) throw conflict('This booking is already paid', 'already_paid');
     if (['cancelled', 'expired'].includes(booking.status)) throw badRequest('This booking is no longer active');
 
     // Amount always comes from the stored, server-computed fare.
@@ -48,12 +58,13 @@ router.post('/payments/bookings/:id/sync', requireAuth('customer'), validate({ p
     if (!booking) throw notFound('Booking not found');
     const intentId = booking.payment.stripePaymentIntentId;
     if (!intentId) throw badRequest('No card payment has been started for this booking');
-    if (booking.payment.status === 'paid') return res.json({ status: 'paid' });
+    if (['paid', 'refunded', 'refund_pending'].includes(booking.payment.status)) return res.json({ status: booking.payment.status });
 
     const intent = await payments.retrieveIntent(intentId);
-    if (intent.status === 'succeeded' && intent.amount === Math.round(booking.totalAmount * 100)) {
+    if (intent.status === 'succeeded' && paysFor(intent, booking)) {
         await markPaid(booking._id, intentId);
-        return res.json({ status: 'paid' });
+        const { payment } = await Booking.findById(booking._id).select('payment').lean();
+        return res.json({ status: payment.status });
     }
     return res.json({ status: intent.status === 'processing' ? 'processing' : 'pending' });
 }));
@@ -66,7 +77,7 @@ async function webhookHandler(req, res, next) {
         const bookingId = intent.metadata?.bookingId;
         if (bookingId && event.type === 'payment_intent.succeeded') {
             const booking = await Booking.findById(bookingId).lean();
-            if (booking && intent.amount === Math.round(booking.totalAmount * 100)) {
+            if (booking && paysFor(intent, booking)) {
                 await markPaid(bookingId, intent.id);
             }
         }

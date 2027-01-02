@@ -65,12 +65,13 @@ function clearSession(res) {
     res.clearCookie(REFRESH_COOKIE, { ...cookieOptions(0, REFRESH_PATH), maxAge: undefined });
 }
 
-function createResetToken() {
+// A single-use secret for an emailed link. Only its hash is stored.
+function createEmailToken(minutes) {
     const token = crypto.randomBytes(32).toString('hex');
-    return { token, hash: hashResetToken(token), expires: new Date(Date.now() + 30 * 60 * 1000) };
+    return { token, hash: hashToken(token), expires: new Date(Date.now() + minutes * 60 * 1000) };
 }
 
-function hashResetToken(token) {
+function hashToken(token) {
     return crypto.createHash('sha256').update(token).digest('hex');
 }
 
@@ -83,6 +84,6 @@ module.exports = {
     signSocketToken,
     issueSession,
     clearSession,
-    createResetToken,
-    hashResetToken,
+    createEmailToken,
+    hashToken,
 };

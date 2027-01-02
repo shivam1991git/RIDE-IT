@@ -107,7 +107,7 @@ describe('card payments (fake Stripe)', () => {
         payments.setStripeClient({
             paymentIntents: {
                 create: async params => {
-                    const intent = { id: `pi_${Object.keys(intents).length + 1}`, client_secret: 'secret_123', amount: params.amount, status: 'requires_payment_method' };
+                    const intent = { id: `pi_${Object.keys(intents).length + 1}`, client_secret: 'secret_123', amount: params.amount, currency: params.currency, status: 'requires_payment_method' };
                     intents[intent.id] = intent;
                     return intent;
                 },

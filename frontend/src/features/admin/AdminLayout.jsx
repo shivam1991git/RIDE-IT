@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from 'react';
-import { NavLink, Route, Routes, useNavigate } from 'react-router-dom';
+import { NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Alert, AppBar, Badge, Box, Divider, Drawer, IconButton, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, Toolbar, Typography, useMediaQuery,
@@ -21,6 +21,7 @@ import HandshakeRounded from '@mui/icons-material/HandshakeRounded';
 import TuneRounded from '@mui/icons-material/TuneRounded';
 import LogoutRounded from '@mui/icons-material/LogoutRounded';
 import Logo from '../../app/layout/Logo';
+import ErrorBoundary from '../../app/ErrorBoundary';
 import NotificationBell from '../../app/layout/NotificationBell';
 import { get } from '../../shared/api/apiClient';
 import { useAuth } from '../../app/providers/AuthProvider';
@@ -84,6 +85,7 @@ function SuperOnly({ children }) {
 }
 
 export default function AdminLayout() {
+  const { pathname } = useLocation();
   const theme = useTheme();
   const desktop = useMediaQuery(theme.breakpoints.up('lg'));
   const [open, setOpen] = useState(false);
@@ -104,7 +106,7 @@ export default function AdminLayout() {
         <Typography variant="caption" color="text.secondary">{account.email}</Typography>
         <List dense sx={{ mt: 1 }}>
           <ListItemButton sx={{ borderRadius: 2 }} onClick={toggle}><ListItemText primary="Toggle theme" /></ListItemButton>
-          <ListItemButton sx={{ borderRadius: 2 }} onClick={async () => { await logout(); navigate('/admin/login'); }}>
+          <ListItemButton sx={{ borderRadius: 2 }} onClick={async () => { if (await logout()) navigate('/admin/login'); }}>
             <ListItemIcon sx={{ minWidth: 32 }}><LogoutRounded fontSize="small" /></ListItemIcon><ListItemText primary="Sign out" />
           </ListItemButton>
         </List>
@@ -131,23 +133,25 @@ export default function AdminLayout() {
           </Toolbar>
         </AppBar>
         <Box component="main" sx={{ p: { xs: 2, sm: 3, md: 4 }, maxWidth: 1400 }}>
-          <Suspense fallback={<LinearProgress />}>
-            <Routes>
-              <Route index element={<OverviewPage />} />
-              <Route path="bookings" element={<BookingsPage />} />
-              <Route path="drivers" element={<PeoplePage role="driver" />} />
-              <Route path="customers" element={<PeoplePage role="customer" />} />
-              <Route path="admins" element={<SuperOnly><PeoplePage role="admin" /></SuperOnly>} />
-              <Route path="fleet" element={<FleetPage />} />
-              <Route path="owners" element={<FleetOwnersPage />} />
-              <Route path="pricing" element={<PricingPage />} />
-              <Route path="promos" element={<SuperOnly><PromoCodesPage /></SuperOnly>} />
-              <Route path="support" element={<SupportTicketsPage />} />
-              <Route path="feedback" element={<FeedbackPage />} />
-              <Route path="settings" element={<SuperOnly><SettingsPage /></SuperOnly>} />
-              <Route path="audit" element={<SuperOnly><AuditLogPage /></SuperOnly>} />
-            </Routes>
-          </Suspense>
+          <ErrorBoundary resetKey={pathname}>
+            <Suspense fallback={<LinearProgress />}>
+              <Routes>
+                <Route index element={<OverviewPage />} />
+                <Route path="bookings" element={<BookingsPage />} />
+                <Route path="drivers" element={<PeoplePage role="driver" />} />
+                <Route path="customers" element={<PeoplePage role="customer" />} />
+                <Route path="admins" element={<SuperOnly><PeoplePage role="admin" /></SuperOnly>} />
+                <Route path="fleet" element={<FleetPage />} />
+                <Route path="owners" element={<FleetOwnersPage />} />
+                <Route path="pricing" element={<PricingPage />} />
+                <Route path="promos" element={<SuperOnly><PromoCodesPage /></SuperOnly>} />
+                <Route path="support" element={<SupportTicketsPage />} />
+                <Route path="feedback" element={<FeedbackPage />} />
+                <Route path="settings" element={<SuperOnly><SettingsPage /></SuperOnly>} />
+                <Route path="audit" element={<SuperOnly><AuditLogPage /></SuperOnly>} />
+              </Routes>
+            </Suspense>
+          </ErrorBoundary>
         </Box>
       </Box>
     </Box>

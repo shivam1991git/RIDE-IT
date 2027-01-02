@@ -76,6 +76,11 @@ export function rentalRoute(booking) {
   return booking.pickup?.name || '';
 }
 
+// The cancellation rules in one sentence, from the live settings.
+export const cancellationText = policy => (policy
+  ? `After confirmation: full refund more than ${policy.freeHours} h before pickup, ${policy.partialRefundPercent}% between ${policy.partialHours} and ${policy.freeHours} h, none under ${policy.partialHours} h.`
+  : 'After confirmation, the refund depends on how long before pickup you cancel; you see the exact amount before you decide.');
+
 // Number of the calendar day in India.
 const istDay = value => Math.floor((new Date(value).getTime() + IST_OFFSET_MS) / 86400000);
 

@@ -27,12 +27,18 @@ const { Payment } = require('../src/modules/payments/payment.model');
 const { Settings } = require('../src/modules/settings/settings.model');
 const { Counter } = require('../src/modules/bookings/booking-counter.model');
 const rentals = require('../src/modules/rentals/rental.service');
+const { isLeakedPassword } = require('../src/core/leaked-password');
 const { DEFAULT_CATEGORIES } = require('../src/modules/rides/fare.service');
 const geo = require('../src/modules/geo/geo.service');
 const { haversineKm, round } = require('../src/core/geo-math');
 
 const OUT = path.join(__dirname, '..', 'seed-data', 'atlas');
-const PASSWORD = 'Demo@1234';
+// These accounts go to an online database, so their password must be your own.
+const PASSWORD = process.env.DEMO_ACCOUNT_PASSWORD;
+if (!PASSWORD || PASSWORD.length < 12 || isLeakedPassword(PASSWORD)) {
+    console.error('Set DEMO_ACCOUNT_PASSWORD to a private password of at least 12 characters.');
+    process.exit(1);
+}
 const HASH = bcrypt.hashSync(PASSWORD, 12);
 const HOUR = 3600 * 1000;
 

@@ -7,14 +7,15 @@ import {
 import ExpandMoreRounded from '@mui/icons-material/ExpandMoreRounded';
 import { PageHeader } from '../../shared/components/ui';
 import { get, post } from '../../shared/api/apiClient';
-import { relativeTime } from '../../shared/utils/format';
+import { useRentalOptions } from '../../shared/api/useAppConfig';
+import { cancellationText, relativeTime } from '../../shared/utils/format';
 import { useAuth } from '../../app/providers/AuthProvider';
 import { useToast } from '../../app/providers/ToastProvider';
 
-const TOPICS = [
+const topics = policy => [
   ['Booking a car', 'Open “Book a car”, choose hourly, full day, outstation or airport, enter your pickup and time, and pick a car. You see the full price first. Our team confirms your car and assigns a verified chauffeur; you are notified at each step.'],
   ['What the price includes', 'The car, fuel and chauffeur, up to the km and hours of your package, and GST. Extra km and hours are charged at the rates shown on your booking. Tolls, parking and interstate taxes are paid at actuals. Outstation prices include the driver allowance.'],
-  ['Cancelling', 'Cancel from your booking. Before we confirm it is always free. After confirmation: more than 24 h before pickup, full refund; 6–24 h, 50% refund; under 6 h, no refund. You are never charged more than you have already paid.'],
+  ['Cancelling', `Cancel from your booking. Before we confirm it is always free. ${cancellationText(policy)} You are never charged more than you have already paid.`],
   ['Changing the pickup time', 'Open your booking and choose “Change pickup time”. We check that your car and chauffeur are free at the new time; the price stays the same.'],
   ['Payments & refunds', 'Pay by UPI or cash: an advance after confirmation, or everything to your chauffeur at the end. Your booking shows what is paid and due. Refunds are sent to your UPI or bank account.'],
   ['Your trip PIN', 'Your booking shows a 4-digit PIN once confirmed. Give it to your chauffeur only when you are in the right car — the trip cannot start without it.'],
@@ -65,6 +66,7 @@ function AppFeedback() {
 
 export default function HelpCenterPage() {
   const { account } = useAuth();
+  const { data: options } = useRentalOptions();
   const canFile = account && account.role !== 'admin';
   const tickets = useQuery({ queryKey: ['support'], queryFn: () => get('/support'), enabled: Boolean(canFile) });
 
@@ -73,7 +75,7 @@ export default function HelpCenterPage() {
       <PageHeader eyebrow="Help centre" title="How can we help?" subtitle="Quick answers below, or ask the assistant in the corner. For anything else, our team replies to tickets in your notifications." />
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1.1fr 1fr' }, gap: 3, alignItems: 'start' }}>
         <Box>
-          {TOPICS.map(([title, body]) => (
+          {topics(options?.policy?.cancellation).map(([title, body]) => (
             <Accordion key={title} disableGutters elevation={0} sx={{ bgcolor: 'transparent', borderBottom: 1, borderColor: 'divider', '&::before': { display: 'none' } }}>
               <AccordionSummary expandIcon={<ExpandMoreRounded />}><Typography sx={{ fontWeight: 600 }}>{title}</Typography></AccordionSummary>
               <AccordionDetails><Typography color="text.secondary">{body}</Typography></AccordionDetails>

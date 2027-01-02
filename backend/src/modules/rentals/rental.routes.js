@@ -14,6 +14,7 @@ const { sendNotification, broadcastBookingUpdate } = require('../notifications/n
 const { recordAudit } = require('../audit/audit.service');
 const { emitToRoom } = require('../notifications/realtime.service');
 const v = require('../../core/validation');
+const { withLock, customerLock } = require('../../core/lock');
 const { asyncHandler, badRequest, notFound, conflict } = require('../../core/http');
 
 const router = express.Router();
@@ -34,7 +35,7 @@ const tripFields = {
     airportDirection: z.enum(['to_airport', 'from_airport']).optional(),
     start: v.isoDate('Pickup time'),
     returnAt: v.isoDate('Return time').optional(),
-    passengers: z.number({ error: 'Number of passengers is required' }).int().min(1, 'At least 1 passenger').max(12, 'At most 12 passengers'),
+    passengers: z.number({ error: 'Number of passengers is required' }).int().min(1, 'At least 1 passenger').max(60, 'At most 60 passengers'),
 };
 
 const searchBody = z.object(tripFields).refine(body => body.pickup || (body.rentalType === 'airport' && body.airportDirection === 'from_airport'), {
@@ -79,6 +80,7 @@ router.get('/rentals/options', asyncHandler(async (req, res) => {
         policy: {
             minLeadHours: settings.minLeadHours,
             maxAdvanceDays: settings.maxAdvanceDays,
+            maxCars: rentals.MAX_GROUP_CARS,
             rescheduleHours: settings.rescheduleHours,
             gstPercent: settings.gstPercent,
             cancellation: settings.cancellation,
@@ -104,12 +106,13 @@ router.post('/rentals/search', searchLimiter, validate({ body: searchBody }), as
 
     const results = priced.map(car => {
         const fare = rentals.priceTrip(trip, rates[car.category || 'sedan'], settings);
-        let reason = null;
-        if (car.capacity < trip.passengers) reason = `Seats ${car.capacity}`;
-        else if (rentals.getCarComplianceIssue(car, trip.blockEnd)) reason = 'Not available for these dates';
-        else if (busy.has(car._id.toString())) reason = 'Already booked at this time';
+        let busyReason = null;
+        if (rentals.getCarComplianceIssue(car, trip.blockEnd)) busyReason = 'Not available for these dates';
+        else if (busy.has(car._id.toString())) busyReason = 'Already booked at this time';
+        const reason = car.capacity < trip.passengers ? `Seats ${car.capacity}` : busyReason;
         const { owner, documents, ...publicCar } = car;
-        return { car: publicCar, available: !reason, reason, fare };
+        // A car too small for everyone can still be one of several cars (`free`).
+        return { car: publicCar, available: !reason, reason, free: !busyReason, busyReason, fare };
     }).sort((a, b) => Number(b.available) - Number(a.available) || a.fare.total - b.fare.total);
 
     res.json({ trip: publicTrip(trip), cars: results });
@@ -142,15 +145,15 @@ async function notifyOperations(booking, title, body) {
     emitToRoom('admins', 'booking:update', { id: booking._id.toString(), status: booking.status, type: booking.type });
 }
 
-// Stops accidental double submissions and one customer holding two cars at once.
-async function assertNoOverlappingTrip(userId, start, end, exceptBooking) {
+// Stops accidental double submissions and one customer holding cars twice for the
+// same time. Several cars for one trip are requested together, as a group.
+async function assertNoOverlappingTrip(userId, start, end, movingBooking) {
     const overlap = await Booking.findOne({
-        user: userId,
+        ...(movingBooking ? rentals.otherTripsOf(movingBooking) : { user: userId }),
         type: 'rental',
         status: { $in: rentals.OPEN_STATUSES },
         start: { $lt: end },
         end: { $gt: start },
-        ...(exceptBooking ? { _id: { $ne: exceptBooking } } : {}),
     }).select('reference').lean();
     if (overlap) throw conflict(`You already have a booking${overlap.reference ? ` (${overlap.reference})` : ''} at this time. Cancel it first or choose another time.`, 'duplicate_booking');
 }
@@ -165,9 +168,58 @@ router.post('/rentals', requireAuth('customer'), searchLimiter, validate({ body:
     if (car.capacity < trip.passengers) throw badRequest(`${car.name} seats ${car.capacity}. Choose a bigger car for ${trip.passengers} passengers.`);
     if (rentals.getCarComplianceIssue(car, trip.blockEnd)) throw conflict('This car is not available for these dates. Please choose another car.', 'unavailable');
 
-    await assertNoOverlappingTrip(req.auth.id, trip.start, trip.end);
-    const pending = await Booking.countDocuments({ user: req.auth.id, type: 'rental', status: 'pending_approval' });
+    // One at a time per customer: the checks inside read the customer's other
+    // bookings, so two requests at once would not see each other.
+    const booking = await withLock(customerLock(req.auth.id), () => createRental(req, { settings, trip, car, rate }));
+
+    await notifyOperations(booking, `New request ${booking.reference}`, `${rentals.RENTAL_TYPE_LABELS[booking.rentalType]} · ${car.name} · ${rentals.formatDateTime(booking.start)}`);
+    await recordAudit(req, 'booking.create', 'booking', booking._id, { type: 'rental', rentalType: booking.rentalType, car: car._id, total: booking.totalAmount });
+    res.status(201).json({ booking: await getBookingForViewer(booking._id, req.auth) });
+}));
+
+async function assertCanRequest(userId, trip) {
+    await assertNoOverlappingTrip(userId, trip.start, trip.end);
+    const pending = await Booking.countDocuments({ user: userId, type: 'rental', status: 'pending_approval' });
     if (pending >= MAX_PENDING_REQUESTS) throw conflict(`You have ${pending} requests waiting for confirmation. Please wait for them to be confirmed first.`, 'too_many_pending');
+}
+
+// A new request for one car, ready to save.
+function rentalRecord(req, { _id, reference, trip, car, price, passengers = trip.passengers, group }) {
+    return {
+        _id,
+        type: 'rental',
+        reference,
+        group,
+        user: req.auth.id,
+        status: 'pending_approval',
+        rentalType: trip.rentalType,
+        packageKey: trip.package?.key,
+        airportDirection: trip.airportDirection,
+        car: car._id,
+        pickup: trip.pickup,
+        drop: trip.drop,
+        destination: trip.destination,
+        start: trip.start,
+        end: trip.end,
+        blockEnd: trip.blockEnd,
+        totalHours: trip.totalHours,
+        distanceKm: trip.distanceKm,
+        durationMin: trip.durationMin,
+        passengers,
+        instructions: req.body.instructions,
+        driverRequired: true,
+        rates: price.rates,
+        totalAmount: price.total,
+        fareBreakdown: price.breakdown,
+        payment: { method: req.body.paymentMethod, status: 'unpaid', paid: 0, refunded: 0, due: price.total, refundDue: 0 },
+        pin: crypto.randomInt(0, 10000).toString().padStart(4, '0'),
+        timeline: [{ status: 'pending_approval', by: 'customer' }],
+    };
+}
+
+// Checks the customer's other bookings, holds the car and saves the request.
+async function createRental(req, { settings, trip, car, rate }) {
+    await assertCanRequest(req.auth.id, trip);
 
     const price = rentals.priceTrip(trip, rate, settings);
     if (req.body.expectedTotal !== undefined && req.body.expectedTotal !== price.total) {
@@ -178,46 +230,13 @@ router.post('/rentals', requireAuth('customer'), searchLimiter, validate({ body:
         throw conflict('Someone just booked this car for part of that time. Please choose another car.', 'slot_taken');
     }
 
-    let booking;
     try {
-        booking = await Booking.create({
-            _id: bookingId,
-            type: 'rental',
-            reference: await rentals.nextBookingReference(),
-            user: req.auth.id,
-            status: 'pending_approval',
-            rentalType: trip.rentalType,
-            packageKey: trip.package?.key,
-            airportDirection: trip.airportDirection,
-            car: car._id,
-            pickup: trip.pickup,
-            drop: trip.drop,
-            destination: trip.destination,
-            start: trip.start,
-            end: trip.end,
-            blockEnd: trip.blockEnd,
-            totalHours: trip.totalHours,
-            distanceKm: trip.distanceKm,
-            durationMin: trip.durationMin,
-            passengers: trip.passengers,
-            instructions: req.body.instructions,
-            driverRequired: true,
-            rates: price.rates,
-            totalAmount: price.total,
-            fareBreakdown: price.breakdown,
-            payment: { method: req.body.paymentMethod, status: 'unpaid', paid: 0, refunded: 0, due: price.total, refundDue: 0 },
-            pin: crypto.randomInt(0, 10000).toString().padStart(4, '0'),
-            timeline: [{ status: 'pending_approval', by: 'customer' }],
-        });
+        return await Booking.create(rentalRecord(req, { _id: bookingId, reference: await rentals.nextBookingReference(), trip, car, price }));
     } catch (error) {
         await rentals.releaseSlot('car', car._id, bookingId);
         throw error;
     }
-
-    await notifyOperations(booking, `New request ${booking.reference}`, `${rentals.RENTAL_TYPE_LABELS[booking.rentalType]} · ${car.name} · ${rentals.formatDateTime(booking.start)}`);
-    await recordAudit(req, 'booking.create', 'booking', booking._id, { type: 'rental', rentalType: booking.rentalType, car: car._id, total: booking.totalAmount });
-    res.status(201).json({ booking: await getBookingForViewer(booking._id, req.auth) });
-}));
+}
 
 async function findCustomerRental(id, auth) {
     const booking = await Booking.findOne({ _id: id, user: auth.id, type: 'rental' }).lean();
@@ -238,15 +257,21 @@ router.get('/rentals/:id/cancel-terms', requireAuth('customer'), validate({ para
 const TIME_NOT_AVAILABLE = ['slot_taken', 'driver_busy', 'driver_not_compliant', 'unavailable', 'duplicate_booking'];
 
 /** Changes the pickup time, or refuses and suggests the nearest times that are free. */
-async function reschedule(bookingId, newStart, auth, settings) {
+function reschedule(bookingId, newStart, auth, settings) {
+    return withSuggestions({ newStart, auth, settings, load: () => Booking.find({ _id: bookingId }).lean() }, () => movePickup(bookingId, newStart, auth, settings));
+}
+
+// Runs a change of pickup time; `load` gives the bookings to suggest times for.
+async function withSuggestions({ newStart, auth, settings, load }, move) {
     try {
-        return await movePickup(bookingId, newStart, auth, settings);
+        // Customers may not hold two trips at once, so their changes run one by one.
+        return await (auth.role === 'customer' ? withLock(customerLock(auth.id), move) : move());
     } catch (error) {
         if (TIME_NOT_AVAILABLE.includes(error.code)) {
             const byCustomer = auth.role === 'customer';
             const now = Date.now();
             error.details = {
-                suggestions: await rentals.findNearestStarts(await Booking.findById(bookingId).lean(), newStart, {
+                suggestions: await rentals.findNearestStarts(await load(), newStart, {
                     // Five spare minutes, so a suggestion does not expire while it is being read.
                     from: now + (byCustomer ? settings.minLeadHours * rentals.HOUR : 0) + 5 * 60 * 1000,
                     to: now + settings.maxAdvanceDays * 24 * rentals.HOUR,
@@ -266,6 +291,28 @@ async function movePickup(bookingId, newStart, auth, settings) {
     const booking = await Booking.findById(bookingId).lean();
     if (!booking || booking.type !== 'rental') throw notFound('Booking not found');
     if (auth.role === 'customer' && booking.user.toString() !== auth.id) throw notFound('Booking not found');
+    const move = await checkMove(booking, newStart, auth, settings);
+    await holdMove(move);
+    const updated = await saveMove(move, auth);
+    if (!updated) {
+        await releaseMove(move);
+        throw conflict('This booking was just updated by someone else. Please refresh.', 'stale');
+    }
+    const body = `New pickup: ${rentals.formatDateTime(newStart)}`;
+    if (auth.role !== 'customer') await sendNotification({ recipient: booking.user, role: 'customer', type: 'booking.rescheduled', title: `${booking.reference}: pickup time changed`, body, booking: updated });
+    await tellDriverAboutMove(updated);
+    if (auth.role === 'customer') await notifyOperations(updated, `${booking.reference} rescheduled by customer`, body);
+    broadcastBookingUpdate(updated);
+    return updated;
+}
+
+async function tellDriverAboutMove(booking) {
+    if (!booking.driver) return;
+    await sendNotification({ recipient: booking.driver, role: 'driver', type: 'booking.rescheduled', title: `${booking.reference}: pickup time changed`, body: `New pickup: ${rentals.formatDateTime(booking.start)}. Please acknowledge the trip again.`, booking });
+}
+
+// Everything that can refuse a new pickup time, except the availability locks.
+async function checkMove(booking, newStart, auth, settings) {
     if (!rentals.CHANGEABLE_STATUSES.includes(booking.status)) throw conflict('This trip has already started and cannot be rescheduled', 'invalid_state');
     const now = Date.now();
     const byCustomer = auth.role === 'customer';
@@ -284,7 +331,7 @@ async function movePickup(bookingId, newStart, auth, settings) {
     const end = new Date(new Date(booking.end).getTime() + shift);
     const blockEnd = new Date(new Date(booking.blockEnd || booking.end).getTime() + shift);
 
-    if (byCustomer) await assertNoOverlappingTrip(auth.id, newStart, end, booking._id);
+    if (byCustomer) await assertNoOverlappingTrip(auth.id, newStart, end, booking);
 
     const car = await Car.findById(booking.car).lean();
     if (!car || rentals.getCarComplianceIssue(car, blockEnd)) throw conflict('Your car is not available at this time.', 'unavailable');
@@ -297,6 +344,13 @@ async function movePickup(bookingId, newStart, auth, settings) {
                 : `The assigned chauffeur cannot do the new time: ${issue}. Change the chauffeur first.`, 'driver_not_compliant');
         }
     }
+    // Otherwise a customer could move a trip to next month and then cancel it free.
+    const { refundPercent } = rentals.getCancellationTerms(booking, settings);
+    return { booking, newStart, end, blockEnd, refundCap: byCustomer && refundPercent < 100 ? refundPercent : undefined };
+}
+
+// Moves the car and driver reservations to the new time, or refuses and leaves them as they were.
+async function holdMove({ booking, newStart, blockEnd }) {
     if (!(await rentals.moveSlot('car', booking.car, booking._id, newStart, blockEnd))) {
         throw conflict('The car is not available at this time. It is already booked.', 'slot_taken');
     }
@@ -304,29 +358,25 @@ async function movePickup(bookingId, newStart, auth, settings) {
         await rentals.moveSlot('car', booking.car, booking._id, booking.start, booking.blockEnd || booking.end);
         throw conflict('The chauffeur is not available at this time.', 'driver_busy');
     }
-    // Otherwise a customer could move a trip to next month and then cancel it free.
-    const { refundPercent } = rentals.getCancellationTerms(booking, settings);
-    const updated = await Booking.findOneAndUpdate(
+}
+
+async function releaseMove({ booking }) {
+    await rentals.moveSlot('car', booking.car, booking._id, booking.start, booking.blockEnd || booking.end);
+    if (booking.driver) await rentals.moveSlot('driver', booking.driver, booking._id, booking.start, booking.blockEnd || booking.end);
+}
+
+// Saves the new time, or returns null if the booking changed in the meantime.
+async function saveMove({ booking, newStart, end, blockEnd, refundCap }, auth) {
+    return Booking.findOneAndUpdate(
         { _id: booking._id, status: booking.status, start: booking.start },
         {
-            $set: { start: newStart, end, blockEnd, ...(byCustomer && refundPercent < 100 ? { rescheduleRefundCap: refundPercent } : {}) },
+            $set: { start: newStart, end, blockEnd, ...(refundCap !== undefined ? { rescheduleRefundCap: refundCap } : {}) },
             // The chauffeur agreed to the old time, not this one.
             $unset: { 'assignment.acknowledgedAt': 1 },
             $push: { timeline: { status: booking.status, by: auth.role, note: `Rescheduled to ${rentals.formatDateTime(newStart)}` } },
         },
         { new: true },
     );
-    if (!updated) {
-        await rentals.moveSlot('car', booking.car, booking._id, booking.start, booking.blockEnd || booking.end);
-        if (booking.driver) await rentals.moveSlot('driver', booking.driver, booking._id, booking.start, booking.blockEnd || booking.end);
-        throw conflict('This booking was just updated by someone else. Please refresh.', 'stale');
-    }
-    const body = `New pickup: ${rentals.formatDateTime(newStart)}`;
-    if (auth.role !== 'customer') await sendNotification({ recipient: booking.user, role: 'customer', type: 'booking.rescheduled', title: `${booking.reference}: pickup time changed`, body, booking: updated });
-    if (booking.driver) await sendNotification({ recipient: booking.driver, role: 'driver', type: 'booking.rescheduled', title: `${booking.reference}: pickup time changed`, body: `${body}. Please acknowledge the trip again.`, booking: updated });
-    if (byCustomer) await notifyOperations(updated, `${booking.reference} rescheduled by customer`, body);
-    broadcastBookingUpdate(updated);
-    return updated;
 }
 
 router.post('/rentals/:id/reschedule', requireAuth('customer'), validate({
@@ -338,4 +388,22 @@ router.post('/rentals/:id/reschedule', requireAuth('customer'), validate({
     res.json({ booking: await getBookingForViewer(updated._id, req.auth) });
 }));
 
-module.exports = { router, reschedule, notifyOperations };
+module.exports = {
+    router,
+    reschedule,
+    notifyOperations,
+    // Shared with group bookings (rental-group.service).
+    searchLimiter,
+    tripFields,
+    optionalText,
+    objectIdString,
+    publicTrip,
+    assertCanRequest,
+    rentalRecord,
+    withSuggestions,
+    checkMove,
+    holdMove,
+    releaseMove,
+    saveMove,
+    tellDriverAboutMove,
+};

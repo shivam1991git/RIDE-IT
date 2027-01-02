@@ -24,6 +24,9 @@ function baseFields() {
         tokenVersion: { type: Number, default: 0 },
         resetPasswordHash: { type: String, select: false },
         resetPasswordExpires: { type: Date, select: false },
+        emailVerifiedAt: Date,
+        emailVerifyHash: { type: String, select: false },
+        emailVerifyExpires: { type: Date, select: false },
     };
 }
 
@@ -32,6 +35,8 @@ function hideSecrets(doc, ret) {
     delete ret.tokenVersion;
     delete ret.resetPasswordHash;
     delete ret.resetPasswordExpires;
+    delete ret.emailVerifyHash;
+    delete ret.emailVerifyExpires;
     delete ret.__v;
     return ret;
 }
@@ -117,6 +122,7 @@ const driverSchema = buildSchema({
             end: { type: Date, required: true },
             booking: { type: mongoose.Schema.Types.ObjectId, ref: 'bookings', required: true },
             active: { type: Boolean, default: true },
+            at: Date,
         }, { _id: false })],
         default: [],
         select: false,

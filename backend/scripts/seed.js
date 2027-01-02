@@ -1,7 +1,13 @@
-// Fills a LOCAL database with synthetic demo data for the chauffeur-rental
-// launch. Never point this at production.
-// Usage: npm run seed            (adds data if the database is empty)
-//        npm run seed -- --reset (wipes the local database first)
+// Fills a database with demo data: one of every kind of record, in every state.
+//   npm run seed                            adds data if the local database is empty
+//   npm run seed -- --reset                 wipes the local database first
+//   npm run seed -- --reset --live <name>   the same for an ONLINE database: type its
+//                                           exact name. A backup is saved first, and the
+//                                           settings and rate cards are kept
+// Emails and passwords come from backend/.env (see .env.example), because this
+// repository is public.
+const path = require('path');
+const { execFileSync } = require('child_process');
 const mongoose = require('mongoose');
 const { config } = require('../src/config/env');
 const { connectDB } = require('../src/config/database');
@@ -9,6 +15,11 @@ const { assertLocalDatabase } = require('./assert-local-db');
 const { User, Driver, Admin } = require('../src/modules/accounts/account.model');
 const Car = require('../src/modules/fleet/car.model');
 const { Booking } = require('../src/modules/bookings/booking.model');
+const { Notification } = require('../src/modules/notifications/notification.model');
+const { SupportTicket } = require('../src/modules/support/support-ticket.model');
+const { AuditLog } = require('../src/modules/audit/audit-log.model');
+const { Promo } = require('../src/modules/rides/promo.model');
+const { isLeakedPassword } = require('../src/core/leaked-password');
 const { Feedback } = require('../src/modules/support/feedback.model');
 const { FleetOwner } = require('../src/modules/fleet/fleet-owner.model');
 const { Payment } = require('../src/modules/payments/payment.model');
@@ -19,7 +30,21 @@ const geo = require('../src/modules/geo/geo.service');
 const rentals = require('../src/modules/rentals/rental.service');
 const { haversineKm, round } = require('../src/core/geo-math');
 
-const DEMO_PASSWORD = 'Demo@1234';
+// Six addresses. An email is unique per role, so one person can use the same
+// address as a customer, a chauffeur and an admin.
+const emails = (process.env.DEMO_EMAILS || '').split(',').map(email => email.trim().toLowerCase()).filter(Boolean);
+const passwords = { admin: process.env.DEMO_ADMIN_PASSWORD, driver: process.env.DEMO_DRIVER_PASSWORD, customer: process.env.DEMO_CUSTOMER_PASSWORD };
+
+function checkAccounts() {
+    if (new Set(emails).size !== 6 || emails.some(email => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) throw new Error('Set DEMO_EMAILS in backend/.env: six different emails, separated by commas');
+    for (const [role, value = ''] of Object.entries(passwords)) {
+        if (value.length < 12 || value.length > 72 || isLeakedPassword(value)) throw new Error(`Set DEMO_${role.toUpperCase()}_PASSWORD in backend/.env: 12 to 72 characters`);
+    }
+}
+
+// Business configuration, not demo data: an online reset leaves it alone.
+const CONFIGURATION = ['settings', 'rentalrates', 'fareconfigs'];
+
 const HOUR = 3600 * 1000;
 const DAY = 24 * HOUR;
 
@@ -43,13 +68,26 @@ const inDays = days => new Date(Date.now() + days * DAY);
 const roadKm = (a, b) => round(haversineKm(a, b) * 1.35, 1);
 
 async function main() {
-    assertLocalDatabase(config.mongoUri || '');
-    await connectDB();
-    if (process.argv.includes('--reset')) {
-        await mongoose.connection.dropDatabase();
-        console.log('Local database reset.');
+    const reset = process.argv.includes('--reset');
+    const live = process.argv.includes('--live');
+    if (live && (!reset || process.argv[process.argv.indexOf('--live') + 1] !== config.mongoDbName)) {
+        throw new Error(`Nothing was changed. To erase the online database, run: npm run seed -- --reset --live ${config.mongoDbName}`);
     }
-    await Promise.all(Object.values(mongoose.models).map(model => model.init()));
+    if (!live) assertLocalDatabase(config.mongoUri || '');
+    checkAccounts();
+    if (live) {
+        // Throws, and so stops here, if the backup cannot be made.
+        execFileSync(process.execPath, [path.join(__dirname, 'backup-db.js')], { stdio: 'inherit' });
+    }
+    await connectDB();
+    if (reset) {
+        // One by one: an Atlas user may drop collections but not always the database.
+        const collections = await mongoose.connection.db.listCollections({}, { nameOnly: true }).toArray();
+        const erase = collections.filter(({ name }) => !name.startsWith('system.') && !(live && CONFIGURATION.includes(name)));
+        for (const { name } of erase) await mongoose.connection.db.dropCollection(name);
+        console.log(`Database "${config.mongoDbName}" erased.`);
+    }
+    await Promise.all(Object.values(mongoose.models).map(model => model.createCollection().then(() => model.syncIndexes())));
     await fare.ensureDefaultCategories();
     await rentals.ensureRentalDefaults();
 
@@ -57,36 +95,37 @@ async function main() {
         console.log('Database already has data. Use --reset to start over.');
         return;
     }
-    const password = await hashPassword(DEMO_PASSWORD);
+    const password = {};
+    for (const role of Object.keys(passwords)) password[role] = await hashPassword(passwords[role]);
 
-    await Settings.updateOne({ key: 'global' }, { $set: { upiId: 'rideit-demo@okaxis', supportPhone: '9000012345', supportEmail: 'support@ride-it.test' } });
+    if (!live) await Settings.updateOne({ key: 'global' }, { $set: { upiId: 'rideit-demo@okaxis', supportPhone: '9000012345', supportEmail: 'support@ride-it.test' } });
     const settings = await rentals.getSettings();
 
     // ---------- People ----------
     const admins = await Admin.create([
-        { fullName: 'Demo Owner', username: 'admin', email: 'admin@ride-it.test', phoneNumber: '9000000001', password, adminRole: 'super' },
-        { fullName: 'Neha Operations', username: 'ops', email: 'ops@ride-it.test', phoneNumber: '9000000002', password, adminRole: 'operations' },
-        { fullName: 'Arjun Support', username: 'support', email: 'support-agent@ride-it.test', phoneNumber: '9000000003', password, adminRole: 'support' },
+        { fullName: 'Demo Owner', username: 'admin', email: emails[0], phoneNumber: '9000000001', password: password.admin, adminRole: 'super', emailVerifiedAt: new Date() },
+        { fullName: 'Neha Operations', username: 'ops', email: emails[1], phoneNumber: '9000000002', password: password.admin, adminRole: 'operations', emailVerifiedAt: new Date() },
+        { fullName: 'Arjun Support', username: 'support', email: emails[5], phoneNumber: '9000000003', password: password.admin, adminRole: 'support', emailVerifiedAt: new Date() },
     ]);
 
     const [asha, rohan, priya, vikram] = await User.create([
-        { fullName: 'Asha Verma', username: 'asha', email: 'asha@ride-it.test', phoneNumber: '9876500001', password, savedPlaces: [{ label: 'Home', ...place('Lanka') }, { label: 'Work', ...place('Sigra') }], trustedContact: { name: 'Meera (sister)', phone: '9811122233' } },
-        { fullName: 'Rohan Mehta', username: 'rohan', email: 'rohan@ride-it.test', phoneNumber: '9876500002', password },
-        { fullName: 'Priya Singh', username: 'priya', email: 'priya@ride-it.test', phoneNumber: '9876500003', password },
-        { fullName: 'Vikram Rao', username: 'vikram', email: 'vikram@ride-it.test', phoneNumber: '9876500004', password },
+        { fullName: 'Asha Verma', username: 'asha', email: emails[3], phoneNumber: '9876500001', password: password.customer, emailVerifiedAt: new Date(), savedPlaces: [{ label: 'Home', ...place('Lanka') }, { label: 'Work', ...place('Sigra') }], trustedContact: { name: 'Meera (sister)', phone: '9811122233' } },
+        { fullName: 'Rohan Mehta', username: 'rohan', email: emails[4], phoneNumber: '9876500002', password: password.customer, emailVerifiedAt: new Date() },
+        { fullName: 'Priya Singh', username: 'priya', email: emails[2], phoneNumber: '9876500003', password: password.customer, emailVerifiedAt: new Date() },
+        { fullName: 'Vikram Rao', username: 'vikram', email: emails[5], phoneNumber: '9876500004', password: password.customer, emailVerifiedAt: new Date() },
     ]);
 
     const verified = { status: 'verified', verifiedOn: inDays(-120), reference: 'PV/VNS/2026/0412' };
-    const driverBase = { password, dob: '1986-04-12', status: 'approved', isOnline: false };
+    const driverBase = { password: password.driver, emailVerifiedAt: new Date(), dob: '1986-04-12', status: 'approved', isOnline: false };
     const [ravi, sunil, imran, manoj] = await Driver.create([
-        { ...driverBase, fullName: 'Ravi Kumar', username: 'ravi', email: 'ravi@ride-it.test', phoneNumber: '9123400001', drivingLicenseNumber: 'UP6520150001111', licenseExpiry: inDays(900), policeVerification: verified, emergencyContact: { name: 'Sunita Kumar', phone: '9123499001' } },
-        { ...driverBase, fullName: 'Sunil Yadav', username: 'sunil', email: 'sunil@ride-it.test', phoneNumber: '9123400002', drivingLicenseNumber: 'UP6520160002222', licenseExpiry: inDays(700), policeVerification: verified, emergencyContact: { name: 'Ramesh Yadav', phone: '9123499002' } },
+        { ...driverBase, fullName: 'Ravi Kumar', username: 'ravi', email: emails[2], phoneNumber: '9123400001', drivingLicenseNumber: 'UP6520150001111', licenseExpiry: inDays(900), policeVerification: verified, emergencyContact: { name: 'Sunita Kumar', phone: '9123499001' } },
+        { ...driverBase, fullName: 'Sunil Yadav', username: 'sunil', email: emails[3], phoneNumber: '9123400002', drivingLicenseNumber: 'UP6520160002222', licenseExpiry: inDays(700), policeVerification: verified, emergencyContact: { name: 'Ramesh Yadav', phone: '9123499002' } },
         // Licence runs out soon: shows up in the compliance alerts.
-        { ...driverBase, fullName: 'Imran Khan', username: 'imran', email: 'imran@ride-it.test', phoneNumber: '9123400003', drivingLicenseNumber: 'UP6520120003333', licenseExpiry: inDays(20), policeVerification: verified, emergencyContact: { name: 'Salma Khan', phone: '9123499003' } },
+        { ...driverBase, fullName: 'Imran Khan', username: 'imran', email: emails[4], phoneNumber: '9123400003', drivingLicenseNumber: 'UP6520120003333', licenseExpiry: inDays(20), policeVerification: verified, emergencyContact: { name: 'Salma Khan', phone: '9123499003' } },
         // Police verification still pending: cannot be assigned.
-        { ...driverBase, fullName: 'Manoj Tiwari', username: 'manoj', email: 'manoj@ride-it.test', phoneNumber: '9123400004', drivingLicenseNumber: 'UP6520180004444', licenseExpiry: inDays(1200), policeVerification: { status: 'pending' } },
+        { ...driverBase, fullName: 'Manoj Tiwari', username: 'manoj', email: emails[0], phoneNumber: '9123400004', drivingLicenseNumber: 'UP6520180004444', licenseExpiry: inDays(1200), policeVerification: { status: 'pending' } },
         // New application waiting for review.
-        { ...driverBase, status: 'pending', fullName: 'Deepak Gupta', username: 'deepak', email: 'deepak@ride-it.test', phoneNumber: '9123400005', drivingLicenseNumber: 'UP6520200005555', licenseExpiry: inDays(1500) },
+        { ...driverBase, status: 'pending', fullName: 'Deepak Gupta', username: 'deepak', email: emails[1], phoneNumber: '9123400005', drivingLicenseNumber: 'UP6520200005555', licenseExpiry: inDays(1500) },
     ]);
 
     // ---------- Fleet ----------
@@ -283,17 +322,64 @@ async function main() {
         },
     });
 
+    // 10. Two cars for one group: confirmed, with one advance shared between them.
+    const groupStart = fromNow(6 * 24);
+    groupStart.setHours(10);
+    const groupId = new mongoose.Types.ObjectId();
+    const group = [];
+    for (const [i, car, driver, passengers] of [[0, innova, ravi, 6], [1, creta, sunil, 4]]) {
+        const booking = await rental({
+            user: asha, car, driver, status: 'confirmed',
+            trip: { rentalType: 'full_day', package: pkg('8h80'), pickup: place('Sigra'), drop: place('Sarnath'), start: groupStart, end: new Date(groupStart.getTime() + 8 * HOUR), passengers },
+            extra: {
+                acknowledged: i === 0,
+                fields: { instructions: 'College reunion, both cars travel together.' },
+                timeline: [step('pending_approval', inDays(-1), 'customer'), step('confirmed', inDays(-0.6), 'admin', `Car ${car.registrationNumber} and driver ${driver.fullName} assigned`)],
+            },
+        });
+        group.push(booking);
+    }
+    const [groupReference] = group.map(booking => booking.reference);
+    const shares = rentals.splitAmount(2000, group.map(booking => booking.totalAmount));
+    const groupPayment = new mongoose.Types.ObjectId();
+    for (const [i, booking] of group.entries()) {
+        await Booking.updateOne({ _id: booking._id }, { $set: { reference: `${groupReference}-${i + 1}`, group: { id: groupId, reference: groupReference, size: 2, position: i + 1 } } });
+        await Payment.create({ booking: booking._id, groupPayment, kind: 'payment', amount: shares[i], method: 'upi', reference: 'UPI-60114478', recordedBy: { id: admins[1]._id, role: 'admin', name: admins[1].fullName } });
+        await rentals.syncPaymentSummary(booking._id);
+    }
+
+    // ---------- Support, notifications, offers, audit ----------
+    await SupportTicket.create([
+        { requester: priya._id, requesterRole: 'customer', requesterName: priya.fullName, requesterEmail: priya.email, booking: cancelled._id, subject: 'When will I get my refund?', message: 'I cancelled my booking in time. Please tell me when the refund of ₹600 will reach my UPI.', source: 'form' },
+        { requester: sunil._id, requesterRole: 'driver', requesterName: sunil.fullName, requesterEmail: sunil.email, subject: 'Need the pickup address in Hindi', message: 'Please share the pickup address for the Ayodhya trip in Hindi as well.', source: 'form' },
+    ]);
+    await Notification.create([
+        { recipient: priya._id, recipientRole: 'customer', type: 'booking.driver', title: 'Booking confirmed', body: `${airport.reference}: your car and chauffeur are confirmed.`, booking: airport._id },
+        { recipient: asha._id, recipientRole: 'customer', type: 'payment.paid', title: 'Trip completed', body: `${done.reference}: thank you for travelling with RIDE-IT. Your final bill is ready.`, booking: done._id, readAt: inDays(-2) },
+        { recipient: ravi._id, recipientRole: 'driver', type: 'assignment.new', title: 'New trip assigned', body: `${airport.reference}: airport drop from Sigra.`, booking: airport._id },
+        { recipient: admins[1]._id, recipientRole: 'admin', type: 'booking.request', title: 'New booking request', body: 'A full-day request is waiting for approval.' },
+    ]);
+    await Promo.create([
+        { code: 'KASHI10', description: '10% off city rides', kind: 'percent', value: 10, maxDiscount: 100, validUntil: inDays(90) },
+        { code: 'WELCOME50', description: '₹50 off your first ride', kind: 'flat', value: 50, minFare: 200, validUntil: inDays(60) },
+    ]);
+    await AuditLog.create([
+        { actor: admins[1]._id, actorRole: 'admin', action: 'booking.approve', targetType: 'booking', targetId: airport._id },
+        { actor: admins[1]._id, actorRole: 'admin', action: 'booking.payment', targetType: 'booking', targetId: airport._id, meta: { amount: 500 } },
+    ]);
+
     await Feedback.create([
         { appRating: 5, additionalComments: 'Booking a car with driver for the whole day was simple. Loved the price breakdown.', userId: asha._id },
         { appRating: 4, additionalComments: 'Would like to pay online by card too.', userId: vikram._id },
     ]);
 
-    console.log(`Seeded synthetic demo data. Password for every demo account: ${DEMO_PASSWORD}
+    console.log(`Seeded synthetic demo data. Sign in with the username or email; the password per role is in backend/.env
   admins     -> admin (super), ops (operations), support (support)   [sign in at /admin/login]
   customers  -> asha, rohan, priya, vikram
   chauffeurs -> ravi, sunil, imran (licence expiring soon), manoj (police verification pending), deepak (application pending)
   fleet      -> 8 cars (1 in maintenance, 1 with expired PUC, 1 with insurance due), 3 owners
-  bookings   -> 9 bookings in every state: requests waiting, confirmed, live, completed, cancelled, rejected`);
+  bookings   -> 9 in every state (waiting, confirmed, live, completed, cancelled, rejected) plus a 2-car group
+  also       -> payments, tickets, notifications, offers, feedback, audit log`);
 }
 
 main()

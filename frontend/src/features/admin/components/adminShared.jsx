@@ -1,5 +1,5 @@
 import { Box, Chip, Pagination, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography } from '@mui/material';
-import { CardSkeleton } from '../../../shared/components/ui';
+import { CardSkeleton, LoadError } from '../../../shared/components/ui';
 import { useAuth } from '../../../app/providers/AuthProvider';
 import { dateOnly } from '../../../shared/utils/format';
 
@@ -36,8 +36,9 @@ export function AdminHeader({ title, subtitle, action }) {
 }
 
 // Tables scroll inside their own container so the page never scrolls sideways.
-export function DataTable({ columns, rows, loading, empty = 'Nothing here yet.', page, total, limit = 20, onPage }) {
+export function DataTable({ columns, rows, loading, error, onRetry, empty = 'Nothing here yet.', page, total, limit = 20, onPage }) {
   if (loading) return <CardSkeleton rows={5} height={52} />;
+  if (error && !rows.length) return <LoadError error={error} onRetry={onRetry} />;
   return (
     <Box sx={{ border: 1, borderColor: 'divider', borderRadius: 4, bgcolor: 'background.paper', overflow: 'hidden' }}>
       <TableContainer sx={{ overflowX: 'auto' }}>

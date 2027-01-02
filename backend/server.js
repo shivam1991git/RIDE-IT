@@ -4,7 +4,7 @@ const { connectDB, mongoose } = require('./src/config/database');
 const { createApp, isAllowedOrigin } = require('./src/app');
 const { attachRealtime } = require('./src/modules/notifications/realtime.service');
 const { ensureDefaultCategories } = require('./src/modules/rides/fare.service');
-const { ensureRentalDefaults } = require('./src/modules/rentals/rental.service');
+const { ensureRentalDefaults, repairSlots } = require('./src/modules/rentals/rental.service');
 const { sendTripGuardAlerts } = require('./src/modules/rentals/trip-guard.service');
 const { expireStaleRideRequests, dispatchScheduledRides, rejectUnconfirmedRentals } = require('./src/modules/bookings/booking-lifecycle.service');
 
@@ -19,6 +19,7 @@ async function start() {
     attachRealtime(server, isAllowedOrigin);
 
     const sweeper = setInterval(() => {
+        repairSlots().catch(error => console.error('Slot repair failed:', error.message));
         rejectUnconfirmedRentals().catch(error => console.error('Rental request sweep failed:', error.message));
         sendTripGuardAlerts().catch(error => console.error('Trip Guard sweep failed:', error.message));
         expireStaleRideRequests().catch(error => console.error('Ride expiry sweep failed:', error.message));

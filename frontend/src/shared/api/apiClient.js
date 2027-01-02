@@ -50,6 +50,10 @@ export const post = (path, body) => api(path, { method: 'POST', body: body ?? {}
 export const patch = (path, body) => api(path, { method: 'PATCH', body });
 export const del = path => api(path, { method: 'DELETE' });
 
+// Names one request (24 hex digits). If the reply is lost and the person tries
+// again, the API sees the same id and does not save it twice.
+export const newRequestId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('');
+
 export function fieldErrors(error) {
   return Object.fromEntries((error?.details || []).map(d => [d.path, d.message]));
 }

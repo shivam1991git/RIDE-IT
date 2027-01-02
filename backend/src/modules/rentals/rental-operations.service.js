@@ -8,6 +8,7 @@ const { Payment } = require('../payments/payment.model');
 const rentals = require('./rental.service');
 const { transitionBooking } = require('../bookings/booking-lifecycle.service');
 const { sendNotification, broadcastBookingUpdate } = require('../notifications/notification.service');
+const { withLock, moneyLock } = require('../../core/lock');
 const { badRequest, notFound, conflict } = require('../../core/http');
 
 async function loadRental(id) {
@@ -194,12 +195,26 @@ async function changeCar(id, auth, carId) {
     return updated;
 }
 
-async function recordPayment(id, auth, { kind, amount, method, reference, note }, recorderName) {
+/**
+ * Records money in or out. `requestId` is made once by the payment form: if the
+ * same request arrives twice (double click, retry after a timeout), it is saved once.
+ */
+async function recordPayment(id, auth, body, recorderName) {
+    return withLock(moneyLock(id), () => savePayment(id, auth, body, recorderName));
+}
+
+async function savePayment(id, auth, { kind, amount, method, reference, note, requestId }, recorderName) {
     const booking = await loadRental(id);
+    const earlier = requestId && await Payment.findById(requestId).lean();
+    if (earlier) {
+        const same = booking._id.equals(earlier.booking) && earlier.kind === kind && earlier.amount === amount && earlier.method === method;
+        if (!same) throw conflict('This payment form was already used. Refresh the page and try again.', 'duplicate_request');
+        return rentals.syncPaymentSummary(booking._id);
+    }
     if (!booking.rentalType) throw badRequest('Payments for this older booking are managed outside the console');
     if (kind === 'refund') {
-        // Check and claim the money in one step, so two refunds sent at the same
-        // moment cannot both pass. The totals are re-derived from records below.
+        // Check and claim the money in one step. The totals are re-derived from
+        // the saved records below.
         const claimed = await Booking.updateOne(
             { _id: booking._id, $expr: { $gte: [{ $subtract: [{ $ifNull: ['$payment.paid', 0] }, { $ifNull: ['$payment.refunded', 0] }] }, amount] } },
             { $inc: { 'payment.refunded': amount } },
@@ -212,6 +227,7 @@ async function recordPayment(id, auth, { kind, amount, method, reference, note }
         throw badRequest('This booking is closed. Record a refund instead.');
     }
     await Payment.create({
+        ...(requestId ? { _id: requestId } : {}),
         booking: booking._id,
         kind,
         amount,
@@ -264,16 +280,18 @@ async function completeRental(id, auth, body, recorderName) {
         note: current => `Final bill ₹${current.totalAmount + settlement.total}`,
     });
     if (body.collected?.amount > 0) {
-        await Payment.create({
-            booking: booking._id,
-            kind: 'payment',
-            amount: body.collected.amount,
-            method: body.collected.method,
-            reference: body.collected.reference,
-            note: 'Collected at drop-off',
-            recordedBy: { id: auth.id, role: auth.role, name: recorderName },
+        await withLock(moneyLock(booking._id), async () => {
+            await Payment.create({
+                booking: booking._id,
+                kind: 'payment',
+                amount: body.collected.amount,
+                method: body.collected.method,
+                reference: body.collected.reference,
+                note: 'Collected at drop-off',
+                recordedBy: { id: auth.id, role: auth.role, name: recorderName },
+            });
+            await rentals.syncPaymentSummary(booking._id);
         });
-        await rentals.syncPaymentSummary(booking._id);
     }
     return booking;
 }

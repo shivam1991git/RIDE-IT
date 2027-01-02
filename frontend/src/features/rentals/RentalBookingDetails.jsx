@@ -25,15 +25,15 @@ import { useToast } from '../../app/providers/ToastProvider';
 const STEPS = [['pending_approval', 'Requested'], ['confirmed', 'Confirmed'], ['arrived', 'Chauffeur arrived'], ['in_progress', 'On trip'], ['completed', 'Completed']];
 const CHANGEABLE = ['pending_approval', 'pending_driver', 'confirmed'];
 
-function useRefresh(booking) {
+export function useRefresh(booking) {
   const queryClient = useQueryClient();
   return () => {
-    queryClient.invalidateQueries({ queryKey: ['booking', booking._id] });
+    queryClient.invalidateQueries({ queryKey: booking ? ['booking', booking._id] : ['booking'] });
     queryClient.invalidateQueries({ queryKey: ['bookings'] });
   };
 }
 
-function Section({ title, children, action }) {
+export function Section({ title, children, action }) {
   return (
     <Card sx={{ p: { xs: 2, sm: 2.5 } }}>
       <Stack direction="row" sx={{ justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
@@ -45,7 +45,7 @@ function Section({ title, children, action }) {
   );
 }
 
-function Row({ label, value }) {
+export function Row({ label, value }) {
   if (value === undefined || value === null || value === '') return null;
   return (
     <Stack direction="row" spacing={2} sx={{ justifyContent: 'space-between', py: 0.5 }}>
@@ -169,15 +169,10 @@ function FinalBill({ booking }) {
   );
 }
 
-function Payment({ booking }) {
+// How to pay a balance: one UPI payment to us, or the chauffeur at the end.
+export function PayBalance({ balance, reference }) {
   const toast = useToast();
   const { data: options } = useRentalOptions();
-  const p = booking.payment || {};
-  const status = PAYMENT_STATUS[p.status] || PAYMENT_STATUS.unpaid;
-  const net = (p.paid || 0) - (p.refunded || 0);
-  const due = p.due ?? booking.totalAmount;
-  const balance = Math.max(0, due - net);
-  const open = !['cancelled', 'rejected'].includes(booking.status);
   const upiId = options?.contact?.upiId;
   const copy = async text => {
     try {
@@ -188,27 +183,37 @@ function Payment({ booking }) {
     }
   };
   return (
+    <Box sx={{ mt: 1.5, p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
+      {upiId ? (
+        <>
+          <Typography variant="body2">Pay by UPI to <b>{upiId}</b> with note <b>{reference}</b>, or pay your chauffeur at the end of the trip.</Typography>
+          <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+            <Button size="small" startIcon={<ContentCopyRounded />} onClick={() => copy(upiId)}>Copy UPI ID</Button>
+            <Button size="small" component="a" href={`upi://pay?pa=${encodeURIComponent(upiId)}&pn=RIDE-IT&am=${balance}&cu=INR&tn=${encodeURIComponent(reference || '')}`}>Open UPI app</Button>
+          </Stack>
+        </>
+      ) : (
+        <Typography variant="body2">Pay your chauffeur in cash or UPI at the end of the trip.</Typography>
+      )}
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>Payments are confirmed by our team and appear here.</Typography>
+    </Box>
+  );
+}
+
+function Payment({ booking }) {
+  const p = booking.payment || {};
+  const status = PAYMENT_STATUS[p.status] || PAYMENT_STATUS.unpaid;
+  const net = (p.paid || 0) - (p.refunded || 0);
+  const due = p.due ?? booking.totalAmount;
+  const balance = Math.max(0, due - net);
+  const open = !['cancelled', 'rejected'].includes(booking.status);
+  return (
     <Section title="Payment" action={<Chip size="small" color={status.tone === 'default' ? 'default' : status.tone} label={status.label} />}>
       <Row label="Preferred method" value={(p.method || 'cash').toUpperCase()} />
       <Row label="Paid so far" value={money(net)} />
       {open && <Row label="Balance due" value={money(balance)} />}
       {p.refundDue > 0 && <Row label="Refund due to you" value={money(p.refundDue)} />}
-      {open && balance > 0 && booking.status !== 'pending_approval' && (
-        <Box sx={{ mt: 1.5, p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
-          {upiId ? (
-            <>
-              <Typography variant="body2">Pay by UPI to <b>{upiId}</b> with note <b>{booking.reference}</b>, or pay your chauffeur at the end of the trip.</Typography>
-              <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
-                <Button size="small" startIcon={<ContentCopyRounded />} onClick={() => copy(upiId)}>Copy UPI ID</Button>
-                <Button size="small" component="a" href={`upi://pay?pa=${encodeURIComponent(upiId)}&pn=RIDE-IT&am=${balance}&cu=INR&tn=${encodeURIComponent(booking.reference || '')}`}>Open UPI app</Button>
-              </Stack>
-            </>
-          ) : (
-            <Typography variant="body2">Pay your chauffeur in cash or UPI at the end of the trip.</Typography>
-          )}
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>Payments are confirmed by our team and appear here.</Typography>
-        </Box>
-      )}
+      {open && balance > 0 && booking.status !== 'pending_approval' && <PayBalance balance={balance} reference={booking.reference} />}
       {booking.status === 'pending_approval' && <Typography variant="caption" color="text.secondary">Nothing to pay until your booking is confirmed.</Typography>}
     </Section>
   );
@@ -247,22 +252,24 @@ function CancelDialog({ booking, open, onClose }) {
   );
 }
 
-function RescheduleDialog({ booking, until, open, onClose }) {
+// Moves one booking, or every car of `group` together.
+export function RescheduleDialog({ booking, group, until, open, onClose }) {
   const [start, setStart] = useState(() => toLocalInput(booking.start));
   const toast = useToast();
-  const refresh = useRefresh(booking);
+  const refresh = useRefresh(group ? null : booking);
   // Inside the paid cancellation window, moving the trip keeps today's refund share.
-  const terms = useQuery({ queryKey: ['cancel-terms', booking._id], queryFn: () => get(`/rentals/${booking._id}/cancel-terms`), enabled: open, staleTime: 0 });
-  const refundPercent = terms.data?.terms.refundPercent;
+  const termsPath = group ? `groups/${group._id}` : booking._id;
+  const terms = useQuery({ queryKey: ['cancel-terms', termsPath], queryFn: () => get(`/rentals/${termsPath}/cancel-terms`), enabled: open, staleTime: 0 });
+  const refundPercent = group ? Math.min(...(terms.data?.terms.cars.map(car => car.refundPercent) || [])) : terms.data?.terms.refundPercent;
   const move = useMutation({
-    mutationFn: () => post(`/rentals/${booking._id}/reschedule`, { start: fromLocalInput(start).toISOString() }),
+    mutationFn: () => post(`/rentals/${termsPath}/reschedule`, { start: fromLocalInput(start).toISOString() }),
     onSuccess: () => { toast.success('Pickup time changed'); onClose(); refresh(); },
   });
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="xs">
-      <DialogTitle>Change pickup time</DialogTitle>
+      <DialogTitle>Change pickup time{group ? ' for all cars' : ''}</DialogTitle>
       <DialogContent>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>The trip keeps the same length and price. We check that your car{booking.driver ? ' and chauffeur are' : ' is'} free at the new time.{until ? ` You can change it until ${dateTime(until)}.` : ''}</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>The trip keeps the same length and price. {group ? 'All cars move together; if one of them is not free at the new time, none is moved.' : `We check that your car${booking.driver ? ' and chauffeur are' : ' is'} free at the new time.`}{until ? ` You can change it until ${dateTime(until)}.` : ''}</Typography>
         {refundPercent < 100 && (
           <Alert severity="warning" sx={{ mb: 2 }}>Free cancellation has ended for this trip. If you move it and cancel later, you get at most a {refundPercent}% refund, the same as today.</Alert>
         )}
@@ -295,6 +302,11 @@ export default function RentalBookingDetails({ booking }) {
   return (
     <Container maxWidth="md" sx={{ py: { xs: 3, md: 5 } }}>
       <Stack spacing={2.5}>
+        {booking.group && (
+          <Alert severity="info" icon={false} action={<Button color="inherit" size="small" component={RouterLink} to={`/trips/group/${booking.group.id}`}>See all cars</Button>}>
+            Car {booking.group.position} of {booking.group.size} in your group booking {booking.group.reference}.
+          </Alert>
+        )}
         {location.state?.justBooked && booking.status === 'pending_approval' && (
           <Alert icon={<CheckCircleRounded />} severity="success">Request {booking.reference} received. We will confirm your car and chauffeur shortly.</Alert>
         )}
@@ -337,7 +349,7 @@ export default function RentalBookingDetails({ booking }) {
         <Divider />
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ flexWrap: 'wrap' }}>
           {canReschedule && <Button variant="outlined" onClick={() => setDialog('reschedule')}>Change pickup time</Button>}
-          {changeable && <Button color="error" variant="outlined" onClick={() => setDialog('cancel')}>Cancel booking</Button>}
+          {changeable && <Button color="error" variant="outlined" onClick={() => setDialog('cancel')}>{booking.group ? 'Cancel this car' : 'Cancel booking'}</Button>}
           <Button startIcon={<ReceiptRounded />} component={RouterLink} to={`/trips/${booking._id}/receipt`}>{booking.status === 'completed' ? 'Invoice' : 'Booking summary'}</Button>
           <Button startIcon={<SupportAgentRounded />} component={RouterLink} to={`/support?booking=${booking._id}`}>Get help</Button>
           {['completed', 'cancelled', 'rejected'].includes(booking.status) && (

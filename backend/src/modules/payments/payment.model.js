@@ -7,6 +7,8 @@ const { ObjectId } = mongoose.Schema.Types;
 const paymentSchema = new mongoose.Schema({
     booking: { type: ObjectId, ref: 'bookings', required: true },
     kind: { type: String, enum: ['payment', 'refund'], required: true },
+    // One payment for a group of cars is saved as one record per car, sharing this id.
+    groupPayment: ObjectId,
     amount: { type: Number, required: true, min: 1, max: 500000 },
     method: { type: String, enum: ['cash', 'upi', 'bank'], required: true },
     // UPI transaction id or bank reference, when there is one.
@@ -16,5 +18,6 @@ const paymentSchema = new mongoose.Schema({
 }, { timestamps: { createdAt: true, updatedAt: false } });
 paymentSchema.index({ booking: 1, createdAt: 1 });
 paymentSchema.index({ createdAt: -1 });
+paymentSchema.index({ groupPayment: 1, booking: 1 }, { unique: true, partialFilterExpression: { groupPayment: { $exists: true } }, name: 'unique_group_payment' });
 
 module.exports = { Payment: mongoose.model('payments', paymentSchema) };

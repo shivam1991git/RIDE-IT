@@ -38,6 +38,7 @@ backend/
 │   ├── core/                 shared building blocks, no business rules
 │   │   ├── http.js           HttpError, asyncHandler, paginate, escapeRegex
 │   │   ├── validation.js     shared zod schemas (phone, email, password, place…)
+│   │   ├── lock.js           short MongoDB locks for money and per-customer steps
 │   │   ├── geo-math.js       distance and rounding helpers
 │   │   └── middleware/
 │   │       ├── auth.middleware.js     requireAuth, optionalAuth, allowAdmin (admin roles)
@@ -48,12 +49,14 @@ backend/
 │       ├── rentals/          chauffeur rentals (Phase 1)
 │       │   ├── rental.routes.js               customer: options, search, request, cancel terms, reschedule
 │       │   ├── rental.service.js              trip planning, pricing, slots, compliance, cancellation, payments
+│       │   ├── rental-group.routes.js / .service.js   several cars in one booking
 │       │   ├── rental-operations.service.js   approve, reject, assign driver, change car, payments, complete
 │       │   ├── trip-guard.service.js          finds open trips at risk, alerts operations
 │       │   └── rental-rate.model.js           rate card per car class + package definitions
 │       ├── bookings/         shared by rentals and rides
 │       │   ├── booking.model.js               the booking document (all statuses)
 │       │   ├── booking.routes.js              list, view, cancel, rate, SOS
+│       │   ├── booking-cancellation.service.js  cancel with the policy applied (one car or a group)
 │       │   ├── booking-lifecycle.service.js   state machine (transitionBooking) + background sweeps
 │       │   ├── booking-viewer.service.js      getBookingForViewer: what each role may see
 │       │   └── booking-counter.model.js       BK1001… reference numbers
@@ -83,6 +86,7 @@ backend/
 | Cancellation refund rules | `rental.service.js` → `getCancellationTerms` (numbers in Settings) |
 | What blocks a car or driver | `rental.service.js` → `getCarComplianceIssue`, `getDriverComplianceIssue` |
 | Nearest free times when rescheduling | `rental.service.js` → `findNearestStarts` |
+| Several cars in one booking | `modules/rentals/rental-group.service.js` (each car is a normal booking with `group`) |
 | Double-booking protection | `rental.service.js` → `reserveSlot`, `releaseSlot`, `moveSlot` |
 | What counts as a trip at risk | `modules/rentals/trip-guard.service.js` → `inspectTrip` |
 | Allowed status changes | `modules/bookings/booking-lifecycle.service.js` → `TRANSITIONS` |
@@ -98,6 +102,7 @@ frontend/src/
 ├── main.jsx                  entry: providers + router
 ├── app/                      the shell around every page
 │   ├── App.jsx               all routes (URL → page)
+│   ├── ErrorBoundary.jsx, SlowServerNotice.jsx   crash screen, "server is waking up"
 │   ├── theme.js, global.css  look and feel
 │   ├── layout/               header, footer, logo, notification bell
 │   └── providers/            auth session, toasts, live updates, light/dark mode
@@ -108,7 +113,7 @@ frontend/src/
 └── features/                 one folder per area of the product
     ├── home/                 LandingPage, NotFoundPage, hero animation
     ├── auth/                 Login, Register, DriverSignup, Forgot/Reset password
-    ├── rentals/              BookRentalPage (3-step booking), RentalBookingDetails, ReceiptPage
+    ├── rentals/              BookRentalPage (3-step booking), RentalBookingDetails, GroupBookingPage, ReceiptPage
     ├── bookings/             MyBookingsPage, BookingDetailsPage, TripActions (SOS, rating)
     ├── driver/               DriverDashboardPage, DriverJobPage, ChauffeurJobDetails
     ├── admin/                AdminLayout (menu + routes), pages/*Page.jsx, components/adminShared.jsx
@@ -125,6 +130,7 @@ frontend/src/
 | Home page | `features/home/LandingPage.jsx` |
 | Book a car (customer) | `features/rentals/BookRentalPage.jsx` |
 | A customer's booking page | `features/rentals/RentalBookingDetails.jsx` (opened via `features/bookings/BookingDetailsPage.jsx`) |
+| A booking with several cars | `features/rentals/GroupBookingPage.jsx`; admin: `features/admin/components/GroupPanel.jsx` |
 | Invoice | `features/rentals/ReceiptPage.jsx` |
 | Chauffeur dashboard / trip | `features/driver/DriverDashboardPage.jsx`, `ChauffeurJobDetails.jsx` |
 | Admin bookings desk | `features/admin/pages/BookingsPage.jsx` |

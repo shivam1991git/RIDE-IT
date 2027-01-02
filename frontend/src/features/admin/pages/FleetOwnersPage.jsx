@@ -76,7 +76,7 @@ export default function FleetOwnersPage() {
   const [editing, setEditing] = useState(null);
   const queryClient = useQueryClient();
   const toast = useToast();
-  const { data, isLoading } = useQuery({ queryKey: ['admin', 'owners'], queryFn: () => get('/admin/owners') });
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['admin', 'owners'], queryFn: () => get('/admin/owners') });
   const toggle = useMutation({
     mutationFn: owner => patch(`/admin/owners/${owner._id}`, { active: !owner.active }),
     onSuccess: () => { toast.success('Saved'); queryClient.invalidateQueries({ queryKey: ['admin'] }); },
@@ -99,7 +99,7 @@ export default function FleetOwnersPage() {
   return (
     <>
       <AdminHeader title="Fleet owners" subtitle="Who owns each car, and the agreement with partner owners." action={canOperate && <Button variant="contained" onClick={() => setEditing({})}>Add owner</Button>} />
-      <DataTable columns={columns} rows={data?.items || []} loading={isLoading} empty="No owners yet. Add your company first, then partners." />
+      <DataTable columns={columns} rows={data?.items || []} loading={isLoading} error={error} onRetry={refetch} empty="No owners yet. Add your company first, then partners." />
       <OwnerDialog owner={editing} onClose={() => setEditing(null)} />
     </>
   );

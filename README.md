@@ -9,7 +9,7 @@ Instant city rides (Uber-style) are still in the code, switched off by `RIDES_EN
 | Layer | Technology |
 |---|---|
 | Web app | React 18, Vite 6, MUI 7, TanStack Query 5, React Router 7, Leaflet (OpenStreetMap), Framer Motion, Socket.IO client |
-| API | Node 20+, Express 4, Mongoose 8, zod 4, helmet, express-rate-limit, Socket.IO, Nodemailer |
+| API | Node 20.19+, Express 4, Mongoose 9, zod 4, helmet, express-rate-limit, Socket.IO, Nodemailer |
 | Data | MongoDB (Atlas in production, a private local `mongod` in development) |
 | Tests | Jest + Supertest + mongodb-memory-server (API), Playwright (browser checks) |
 
@@ -41,6 +41,7 @@ Prices include GST (set in Settings). Each booking stores a snapshot of the rate
 
 **Rules the server enforces:**
 - **No double booking.** Cars and chauffeurs hold atomic time-slot locks covering the trip, any empty return drive, and a turnaround buffer. Simultaneous requests for the same car, or two admins assigning the same chauffeur at once, can never both succeed.
+- **Several cars together.** A customer can request up to 5 cars for the same trip. All are booked or none. Each car keeps its own chauffeur, PIN, bill and status (`BK1050-1`, `BK1050-2`), and cars can be paid, moved or cancelled one at a time or all together.
 - **Compliance.** A car is only offered or assigned when its RC, insurance, permit, fitness and PUC are on file and valid until the trip ends. A chauffeur needs an approved account, a valid licence and a verified police check. Expiring documents show on the dashboard.
 - **Customer protections.**
   - A customer can't book overlapping trips and can have at most 5 requests waiting.
@@ -69,14 +70,14 @@ Other features: printable invoice/booking summary, ratings with low scores flagg
 
 ## Run locally
 
-Prerequisites: Node 20+ and MongoDB Community Server installed locally.
+Prerequisites: Node 20.19+ and MongoDB Community Server installed locally.
 
 ```bash
 cd backend
 npm install                 # API
-cp .env.example .env        # then set JWT_SECRET and JWT_REFRESH_SECRET to long random strings
+cp .env.example .env        # then set JWT_SECRET and JWT_REFRESH_SECRET to long random strings, and fill the DEMO_ values
 npm run db:local            # terminal 1: private MongoDB on 127.0.0.1:27027 (data in backend/.localdb)
-npm run seed -- --reset     # synthetic demo data (refuses to run against a non-local database)
+npm run seed -- --reset     # synthetic demo data (local database only, unless you use --live)
 npm run dev                 # terminal 2: API on http://localhost:5000
 
 cd frontend
@@ -84,7 +85,7 @@ npm install                 # web app
 npm run dev                 # terminal 3: web app on http://localhost:5173
 ```
 
-Demo accounts (password `Demo@1234`):
+Demo accounts. Sign in with the username or the email. Emails come from `DEMO_EMAILS`, and passwords from `DEMO_ADMIN_PASSWORD`, `DEMO_DRIVER_PASSWORD` and `DEMO_CUSTOMER_PASSWORD` in `backend/.env`:
 
 | Role | Usernames |
 |---|---|
@@ -92,7 +93,7 @@ Demo accounts (password `Demo@1234`):
 | Customers | `asha`, `rohan`, `priya`, `vikram` |
 | Chauffeurs | `ravi`, `sunil`, `imran` (licence expiring soon), `manoj` (police check pending, cannot be assigned), `deepak` (application pending) |
 
-The seed covers every state: requests waiting for approval, confirmed trips (acknowledged and not), a trip under way, completed trips with final bills, a cancelled booking with a refund due, a rejected request, a car in maintenance, a car with an expired PUC, and a partner agreement ending soon.
+The seed covers every state: requests waiting for approval, confirmed trips (acknowledged and not), a trip under way, completed trips with final bills, a cancelled booking with a refund due, a rejected request, a two-car group booking, support tickets, notifications, offers, a car in maintenance, a car with an expired PUC, and a partner agreement ending soon.
 
 Without SMTP settings, password-reset emails are printed in the API console.
 
@@ -120,9 +121,11 @@ Run these inside `backend/` (the last one inside `frontend/`):
 |---|---|
 | `npm test` | API test suite against an in-memory MongoDB |
 | `npm run db:local` | Starts a private `mongod` (port 27027, data in `.localdb/`) |
-| `npm run seed [-- --reset]` | Synthetic demo data, local databases only |
+| `npm run seed [-- --reset]` | Synthetic demo data, local database |
+| `npm run seed -- --reset --live <database name>` | The same for an online database: saves a backup, **erases everything except settings and rate cards**, then adds the demo data |
 | `npm run create-admin -- --username … --email … --name … --phone …` | Creates a super admin; password comes from `ADMIN_PASSWORD` |
 | `npm run backup` | Exports every collection to `backups/` (Extended JSON) |
+| `npm run secure-demo` | Lists accounts that still have the old public demo password; `-- --apply` changes them |
 | `npm run migrate -- --apply` | Fixes v1 data and creates every database index (run after deploys) |
 | `npm run build` (in `frontend/`) | Production build of the web app |
 

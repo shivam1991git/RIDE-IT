@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Box, Button, Card, FormControlLabel, Stack, Switch, TextField, Typography } from '@mui/material';
 import VehicleArt from '../../../shared/components/vehicles/VehicleArt';
-import { CardSkeleton } from '../../../shared/components/ui';
+import { CardSkeleton, LoadError } from '../../../shared/components/ui';
 import { get, patch } from '../../../shared/api/apiClient';
 import { useAppConfig } from '../../../shared/api/useAppConfig';
 import { money } from '../../../shared/utils/format';
@@ -110,14 +110,14 @@ function RideFares({ editable }) {
 export default function PricingPage() {
   const { isSuper } = useAdminRole();
   const { ridesEnabled } = useAppConfig();
-  const { data, isLoading } = useQuery({ queryKey: ['admin', 'rates'], queryFn: () => get('/admin/rates') });
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['admin', 'rates'], queryFn: () => get('/admin/rates') });
   return (
     <>
       <AdminHeader title="Pricing" subtitle="Rate cards for each car class. GST, cancellation rules and booking windows are in Settings." />
       <Alert severity="info" sx={{ mb: 2 }}>
         Existing bookings keep the price they were booked at. {isSuper ? '' : 'Only super admins can change rates.'}
       </Alert>
-      {isLoading ? <CardSkeleton rows={4} height={200} /> : (
+      {isLoading ? <CardSkeleton rows={4} height={200} /> : !data ? <LoadError error={error} onRetry={refetch} /> : (
         <Stack spacing={2}>
           {data.items.map(item => <RateCard key={item._id} item={item} packages={data.packages} editable={isSuper} />)}
           {ridesEnabled && <RideFares editable={isSuper} />}

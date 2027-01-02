@@ -116,7 +116,7 @@ export default function FleetPage() {
   const [filter, setFilter] = useState('all');
   const queryClient = useQueryClient();
   const toast = useToast();
-  const { data, isLoading } = useQuery({ queryKey: ['admin', 'cars'], queryFn: () => get('/admin/cars') });
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['admin', 'cars'], queryFn: () => get('/admin/cars') });
   const owners = useQuery({ queryKey: ['admin', 'owners'], queryFn: () => get('/admin/owners') });
   const update = useMutation({
     mutationFn: ({ id, body }) => patch(`/admin/cars/${id}`, body),
@@ -167,7 +167,7 @@ export default function FleetPage() {
         <Tab value="attention" label={`Needs attention (${attention})`} />
         <Tab value="retired" label="Retired" />
       </Tabs>
-      <DataTable columns={columns} rows={items} loading={isLoading} empty={filter === 'attention' ? 'Every car is bookable.' : 'No cars here.'} />
+      <DataTable columns={columns} rows={items} loading={isLoading} error={error} onRetry={refetch} empty={filter === 'attention' ? 'Every car is bookable.' : 'No cars here.'} />
       <CarDialog car={editing} owners={owners.data?.items || []} onClose={() => setEditing(null)} />
     </>
   );
